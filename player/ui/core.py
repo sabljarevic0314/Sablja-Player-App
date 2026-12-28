@@ -1,0 +1,226 @@
+"""Small shared pieces: work from other threads, covers, sliders, buttons."""
+
+import hashlib
+import os
+import threading
+from collections import OrderedDict, deque
+from concurrent.futures import ThreadPoolExecutor
+
+from PySide6.QtCore import QObject, QSize, Qt, Signal
+from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QToolTip, QWidget
+
+from .. import tags
+from ..config import COVERS
+from ..media import clock
+from .theme import P, icon
+
+
+class Bridge(QObject):
+    """post(fn, ...) from any thread runs fn on the UI's thread. The signal itself carries nothing (see engine.py)."""
+    _wake = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.jobs = deque()
+        self._wake.connect(self._run, Qt.ConnectionType.QueuedConnection)
+
+    def post(self, fn, *args):
+        self.jobs.append((fn, args))
+        self._wake.emit()
+
+    def _run(self):
+        while self.jobs:
+            fn, args = self.jobs.popleft()
+            fn(*args)
+
+
+class Covers(QObject):
+    """Cover art, read by worker threads. Small ones are kept in the data folder, so the music drive can rest."""
+    ready = Signal(str)                 # path
+    SMALL, BIG = 320, 900
+
+    def __init__(self, bridge):
+        super().__init__()
+        self.bridge = bridge
+        self.pool = ThreadPoolExecutor(4)
+        self.mem = OrderedDict()        # (path, size) -> QPixmap, or None for "has no cover"
+        self.asked = set()
+        self.closed = False
+        COVERS.mkdir(parents=True, exist_ok=True)
+
+    def get(self, path, size=SMALL):
+        """The cover now, or None; when it is on its way, ready follows."""
+        key = (path, size)
+        if key in self.mem:
+            self.mem.move_to_end(key)
+            return self.mem[key]
+        if key not in self.asked and not self.closed:
+            self.asked.add(key)
+            self.pool.submit(self._work, key)
+        return None
+
+    def _work(self, key):
+        path, size = key
+        image = None
+        try:
+            if not self.closed:
+                image = self._load(path, size)
+        except Exception:               # an unreadable picture is no picture
+            pass
+        self.bridge.post(self._done, key, image)
+
+    def _load(self, path, size):
+        st = os.stat(path)
+        file = COVERS / (hashlib.sha1(f"{path}|{st.st_mtime_ns}".encode()).hexdigest() + ".jpg")
+        if size == self.SMALL and file.exists():
+            return QImage(str(file)) if file.stat().st_size else None
+        data = tags.cover(path)
+        image = QImage.fromData(data) if data else QImage()
+        if not image.isNull():
+            image = image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding if size == self.SMALL
+                                 else Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        if size == self.SMALL:
+            tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
+            if image.isNull():
+                tmp.write_bytes(b"")
+            else:
+                image.save(str(tmp), "JPG", 88)
+            tmp.replace(file)
+        return None if image.isNull() else image
+
+    def _done(self, key, image):
+        self.asked.discard(key)
+        self.mem[key] = QPixmap.fromImage(image) if image is not None else None
+        while len(self.mem) > 600:
+            self.mem.popitem(last=False)
+        self.ready.emit(key[0])
+
+    def close(self):
+        self.closed = True
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
+class Slider(QSlider):
+    """Jumps to where it is clicked; the wheel is left to the owner."""
+    moved = Signal(int)
+
+    def __init__(self, maximum, show_time=False):
+        super().__init__(Qt.Orientation.Horizontal)
+        self.setRange(0, maximum)
+        self.show_time = show_time
+        self.setMouseTracking(show_time)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+
+    def _at(self, x):
+        opt = QStyleOptionSlider()
+        self.initStyleOption(opt)
+        handle = self.style().subControlRect(QStyle.ComplexControl.CC_Slider, opt, QStyle.SubControl.SC_SliderHandle, self).width()
+        return QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), int(x - handle / 2), self.width() - handle)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.setSliderDown(True)
+            self._go(e)
+
+    def mouseMoveEvent(self, e):
+        if self.show_time and self.maximum() > 0 and self.isEnabled():
+            QToolTip.showText(e.globalPosition().toPoint() - self.rect().bottomLeft() * 2, clock(self._at(e.position().x()) / 1000), self)
+        if self.isSliderDown():
+            self._go(e)
+
+    def mouseReleaseEvent(self, e):
+        self.setSliderDown(False)
+
+    def _go(self, e):
+        v = self._at(e.position().x())
+        self.setValue(v)
+        self.moved.emit(v)
+
+    def wheelEvent(self, e):
+        e.ignore()
+
+
+def tool(name, tip, slot=None, size=18, flat=False):
+    """A round icon button. It takes no focus, so the space bar always means play/pause."""
+    b = QToolButton(toolTip=tip)
+    b.setAccessibleName(tip)
+    b.name, b.px = name, size
+    b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    if flat:
+        b.setObjectName("flat")
+    set_icon(b, name)
+    if slot:
+        b.clicked.connect(lambda: slot())
+    return b
+
+
+def set_icon(b, name, color=None, on=None):
+    b.name = name
+    b.setIcon(icon(name, b.px, color, on))
+    b.setIconSize(QSize(b.px, b.px))
+
+
+def button(text, slot, name=None, icon_name=None, primary=False):
+    b = QPushButton(f" {text}" if icon_name else text)
+    if primary or name:
+        b.setObjectName("primary" if primary else name)
+    if icon_name:
+        b.setIcon(icon(icon_name, 16, P["on_accent"] if primary else None))
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setFocusPolicy(Qt.FocusPolicy.TabFocus)           # a click must not take the space bar from play/pause
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def label(text="", name=None, muted=False, wrap=False):
+    x = QLabel(text)
+    x.setTextFormat(Qt.TextFormat.PlainText)
+    if name:
+        x.setObjectName(name)
+    x.setProperty("muted", muted)
+    x.setWordWrap(wrap)
+    return x
+
+
+class Elided(QLabel):
+    """One line that ends in "..." instead of pushing its neighbours away."""
+
+    def __init__(self, muted=False):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setProperty("muted", muted)
+        self.full = ""
+
+    def put(self, text):
+        self.full = text
+        self.setToolTip(text)
+        self._fit()
+
+    def _fit(self):
+        self.setText(self.fontMetrics().elidedText(self.full, Qt.TextElideMode.ElideRight, self.width()))
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
+
+    def minimumSizeHint(self):
+        s = super().minimumSizeHint()
+        s.setWidth(40)
+        return s
+
+
+def row(*widgets, spacing=8):
+    """Widgets side by side; None is a stretch."""
+    w = QWidget()
+    lay = QHBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(spacing)
+    for x in widgets:
+        lay.addStretch(1) if x is None else lay.addWidget(x)
+    return w
+
+
+def plural(n, one, many=None):
+    return f"{n:,} {one if n == 1 else many or one + 's'}"

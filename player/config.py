@@ -1,0 +1,31 @@
+"""Paths, defaults and app metadata (no imports of app code)."""
+
+import os
+import sys
+from pathlib import Path
+
+APP_NAME = "Sablja Player"
+APP_ID = "SabljaPlayer"
+BASE = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))      # code, or the build's _internal
+ASSETS = BASE / "assets"
+ENGINE = BASE / "engine"                                                          # libmpv-2.dll
+DATA = Path(os.environ.get("SABLJA_DATA_DIR") or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / APP_NAME)
+DB_FILE = DATA / "player.db"
+COVERS = DATA / "covers"
+
+DEFAULTS = {
+    "theme": "Black",
+    "folders": ["D:\\Muzika"],      # the music library; only ever read
+    "scan_on_start": True,
+    "media_keys": True,             # play/pause/next keys work while another window is in front
+    "resume": True,                 # continue long files where they stopped
+    "restore_queue": True,
+    "replaygain": "no",             # no / track / album
+    "hwdec": True,
+    "sub_size": 100,
+    "sub_codepage": "cp1250",       # for subtitles that are not UTF-8: cp1250 Latin, cp1251 Cyrillic, cp1252 Western
+    "volume": 80,
+    "muted": False,
+    "shuffle": False,
+    "repeat": "off",                # off / all / one
+}

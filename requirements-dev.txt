@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest==9.2.0
+pyinstaller==6.22.3
+pillow          # tools\make_icon.py, tools\make_marks.py
+av              # tools\make_clips.py
+numpy           # tools\make_clips.py

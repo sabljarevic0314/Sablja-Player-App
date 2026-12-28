@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# build output (rebuild with .\build.ps1)
+build/
+dist/
+*.spec
