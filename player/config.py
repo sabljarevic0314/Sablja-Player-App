@@ -16,6 +16,7 @@ COVERS = DATA / "covers"
 DEFAULTS = {
     "theme": "Black",
     "folders": ["D:\\Muzika"],      # the music library; only ever read
+    "video_folders": [],            # films and shows; only ever read
     "scan_on_start": True,
     "media_keys": True,             # play/pause/next keys work while another window is in front
     "resume": True,                 # continue long files where they stopped

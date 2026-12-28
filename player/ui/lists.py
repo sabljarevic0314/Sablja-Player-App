@@ -1,4 +1,4 @@
-"""Three pages of lists: the queue, the playlists and recently played videos."""
+"""Two pages of lists: the queue and the playlists."""
 
 import os
 
@@ -6,9 +6,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QListWidgetItem, QMenu, QMessageBox, QVBoxLayout, QWidget
 
 from .. import media
-from ..library import Track
 from .core import button, label, plural, row
-from .tracks import TrackList, explore, new_playlist
+from .tracks import TrackList, new_playlist
 
 
 def total(tracks):
@@ -166,8 +165,8 @@ class PlaylistsPage(QWidget):
                                               "Playlist (*.m3u8)")
         if not file:
             return
-        if media.inside(file, self.lib.get("folders")):
-            QMessageBox.information(self.ctx, "Export playlist", "The app never writes to your music folders. Choose another folder.")
+        if media.inside(file, self.lib.get("folders") + self.lib.get("video_folders")):
+            QMessageBox.information(self.ctx, "Export playlist", "The app never writes to your music and video folders. Choose another folder.")
             return
         tracks = self.lib.tracks(self.lib.playlist(self.pid))
         try:
@@ -175,57 +174,3 @@ class PlaylistsPage(QWidget):
             self.ctx.toast("Playlist exported")
         except OSError as e:
             QMessageBox.warning(self.ctx, "Export playlist", f"Could not write the file.\n{e.strerror}")
-
-
-class VideosPage(QWidget):
-    def __init__(self, ctx):
-        super().__init__(objectName="page")
-        self.ctx = ctx
-        self.list = QListWidget(objectName="names")
-        self.list.itemActivated.connect(lambda i: self.play(i.data(Qt.ItemDataRole.UserRole)))
-        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._menu)
-        self.empty = label("Videos you play appear here, with the place where you stopped.\nOpen one with the button above, or drop it on the "
-                           "window.", muted=True)
-        self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 18, 12, 0)
-        lay.setSpacing(10)
-        lay.addWidget(row(label("Videos", "title"), None, button("Open file…", ctx.open_files, icon_name="open", primary=True),
-                          button("Open folder…", ctx.open_folder, icon_name="folder"), spacing=10))
-        lay.addWidget(self.list, 1)
-        lay.addWidget(self.empty, 1)
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.refresh()
-
-    def play(self, path):
-        if os.path.isfile(path):
-            self.ctx.control.play_paths([path])
-        else:
-            self.ctx.toast("This file is no longer there")
-
-    def refresh(self):
-        self.list.clear()
-        for path, pos, duration, _, done in self.ctx.lib.recent_videos():
-            t = Track(path, os.path.splitext(os.path.basename(path))[0])
-            where = "watched" if done else f"{media.clock(pos)} of {media.clock(duration)}"
-            i = QListWidgetItem(f"{t.title}\n{where} · {os.path.dirname(path)}")
-            i.setData(Qt.ItemDataRole.UserRole, path)
-            i.setToolTip(path)
-            self.list.addItem(i)
-        self.list.setVisible(self.list.count() > 0)
-        self.empty.setVisible(not self.list.count())
-
-    def _menu(self, pos):
-        if i := self.list.itemAt(pos):
-            path = i.data(Qt.ItemDataRole.UserRole)
-            m = QMenu(self)
-            m.addAction("Play", lambda: self.play(path))
-            m.addAction("Play from the beginning", lambda: (self.ctx.lib.forget(path), self.play(path)))
-            m.addAction("Add to queue", lambda: self.ctx.control.enqueue([path]))
-            m.addSeparator()
-            m.addAction("Remove from this list", lambda: (self.ctx.lib.forget(path), self.refresh()))
-            m.addAction("Show in Explorer", lambda: explore(path))
-            m.exec(self.list.mapToGlobal(pos))

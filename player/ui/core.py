@@ -10,14 +10,14 @@ from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QToolTip, QWidget
 
-from .. import tags
+from .. import frames, tags
 from ..config import COVERS
 from ..media import clock
 from .theme import P, icon
 
 
 class Bridge(QObject):
-    """post(fn, ...) from any thread runs fn on the UI's thread. The signal itself carries nothing (see engine.py)."""
+    """post(fn, ...) from any thread runs fn on the UI's thread."""
     _wake = Signal()
 
     def __init__(self):
@@ -44,20 +44,22 @@ class Covers(QObject):
         super().__init__()
         self.bridge = bridge
         self.pool = ThreadPoolExecutor(4)
+        self.film_pool = ThreadPoolExecutor(2)  # apart, so that slow videos never hold up album covers
+        self.one_frame = threading.Lock()
         self.mem = OrderedDict()        # (path, size) -> QPixmap, or None for "has no cover"
         self.asked = set()
         self.closed = False
         COVERS.mkdir(parents=True, exist_ok=True)
 
     def get(self, path, size=SMALL):
-        """The cover now, or None; when it is on its way, ready follows."""
+        """The cover now, or None; when it is on its way, ready follows. size "film" or "show": a video's poster."""
         key = (path, size)
         if key in self.mem:
             self.mem.move_to_end(key)
             return self.mem[key]
         if key not in self.asked and not self.closed:
             self.asked.add(key)
-            self.pool.submit(self._work, key)
+            (self.film_pool if size in ("film", "show") else self.pool).submit(self._work, key)
         return None
 
     def _work(self, key):
@@ -73,14 +75,24 @@ class Covers(QObject):
     def _load(self, path, size):
         st = os.stat(path)
         file = COVERS / (hashlib.sha1(f"{path}|{st.st_mtime_ns}".encode()).hexdigest() + ".jpg")
-        if size == self.SMALL and file.exists():
+        if size in ("film", "show"):
+            file = file.with_suffix(f".{size}.jpg")
+        if size != self.BIG and file.exists():
             return QImage(str(file)) if file.stat().st_size else None
-        data = tags.cover(path)
-        image = QImage.fromData(data) if data else QImage()
+        if size in ("film", "show"):
+            pic = frames.beside(path, 2 if size == "show" else 0)
+            image = QImage(pic) if pic else QImage()
+            if image.isNull():
+                with self.one_frame:                # decoding is heavy: one video at a time
+                    image = (None if self.closed else frames.grab(path)) or QImage()
+        else:
+            data = tags.cover(path)
+            image = QImage.fromData(data) if data else QImage()
         if not image.isNull():
-            image = image.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatioByExpanding if size == self.SMALL
-                                 else Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        if size == self.SMALL:
+            side = size if size == self.BIG else self.SMALL
+            image = image.scaled(side, side, Qt.AspectRatioMode.KeepAspectRatio if size == self.BIG
+                                 else Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+        if size != self.BIG and not self.closed:
             tmp = file.with_suffix(f".{threading.get_ident()}.tmp")
             if image.isNull():
                 tmp.write_bytes(b"")
@@ -98,7 +110,8 @@ class Covers(QObject):
 
     def close(self):
         self.closed = True
-        self.pool.shutdown(wait=True, cancel_futures=True)
+        for p in (self.pool, self.film_pool):
+            p.shutdown(wait=True, cancel_futures=True)
 
 
 class Slider(QSlider):

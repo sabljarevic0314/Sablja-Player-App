@@ -74,6 +74,12 @@ class Control(QObject):
         self.queue_changed.emit()
         self._open()
 
+    def play_in_order(self, paths, start):
+        """Episodes of a show: never shuffled."""
+        if self.queue.shuffle:
+            self.set_shuffle(False)
+        self.play_paths(paths, start)
+
     def enqueue(self, paths, next_=False):
         paths = list(paths)
         if not paths:

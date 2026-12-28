@@ -23,6 +23,10 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
 - **Playlists**: right-click any song, album, artist or folder. M3U import and export.
 - **Video**: subtitles (inside the file, next to it, or dropped on the picture), audio tracks, speed, full screen, decoding
   on the graphics card.
+- **Films and shows** from your own folders (**Settings → Video folders**): pictures, seasons, watched marks, and the next
+  episode by itself. Shows are recognised by names like `Show S01E02`, `Show 1x02` or `Show\Season 1\02 - Name`. The picture
+  is a `poster.jpg` next to the video, else a frame from the video. Nothing is looked up online.
+- **Continue watching**: everything unfinished, and the next episode of each show.
 - **Resume**: videos, and audio longer than 20 minutes, continue where they stopped. The last queue comes back, paused.
 - **Drag and drop**: files and folders play at once; on the Queue page or an open playlist they are added.
 - **Media keys** work while another window is in front.

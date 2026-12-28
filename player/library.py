@@ -9,9 +9,9 @@ import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from . import tags
+from . import tags, titles
 from .config import DB_FILE, DEFAULTS
-from .media import AUDIO, ext, natural
+from .media import AUDIO, VIDEO, ext, natural
 
 _CYR = dict(zip("абвгдђежзијклљмнњопрстћуфхцчџш",
                 "a b v g d dj e z z i j k l lj m n nj o p r s t c u f h c c dz s".split()))
@@ -38,6 +38,29 @@ class Track:
     duration: float = 0.0
 
 
+@dataclass(slots=True)
+class Video:
+    path: str
+    name: str                   # the film, or the show
+    year: int
+    season: int
+    episode: int                # with season 0 and episode 0 it is a film
+    detail: str
+    key: str                    # the name folded: "The Office" and "the.office" are one show
+    pos: float = 0.0
+    duration: float = 0.0
+    done: int = 0
+    at: float = 0.0             # when it was last played, 0 for never
+
+    @property
+    def film(self):
+        return not self.season and not self.episode
+
+    @property
+    def label(self):
+        return self.name if self.film else f"S{self.season:02}E{self.episode:02}" + (f" · {self.detail}" if self.detail else "")
+
+
 COLS = "path,title,artist,albumartist,album,track,disc,year,genre,duration"
 ALBUM_ORDER = "ORDER BY disc, track, path"
 SCHEMA = """
@@ -45,6 +68,7 @@ CREATE TABLE IF NOT EXISTS tracks(path TEXT PRIMARY KEY, title TEXT, artist TEXT
     year INT, genre TEXT, duration REAL, folder TEXT, search TEXT, mtime REAL, size INT);
 CREATE INDEX IF NOT EXISTS t_album ON tracks(albumartist, album);
 CREATE INDEX IF NOT EXISTS t_folder ON tracks(folder);
+CREATE TABLE IF NOT EXISTS videos(path TEXT PRIMARY KEY, name TEXT, year INT, season INT, episode INT, detail TEXT, key TEXT);
 CREATE TABLE IF NOT EXISTS resume(path TEXT PRIMARY KEY, pos REAL, duration REAL, at REAL, video INT, done INT);
 CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY, name TEXT);
 CREATE TABLE IF NOT EXISTS playlist_items(playlist INT, pos INT, path TEXT);
@@ -224,6 +248,68 @@ class Library:
             for t in self._tracks(f"WHERE path IN ({','.join('?' * len(part))})", part, ""):
                 have[t.path] = t
         return [have.get(p) or Track(p, os.path.splitext(os.path.basename(p))[0]) for p in want]
+
+    # ---- films and shows
+    def scan_videos(self):
+        """Bring the video library up to date; only names are looked at. Returns (changed, folders that could not be read)."""
+        known = {r[0] for r in self.q("SELECT path FROM videos")}
+        found, away = {}, []
+        for root in map(os.path.normpath, self.get("video_folders")):
+            broken = [] if os.path.isdir(root) else [root]
+            for folder, _, files in os.walk(root, onerror=broken.append):
+                for f in files:
+                    if ext(f) in VIDEO:
+                        t = titles.read(p := os.path.join(folder, f), root)
+                        found[p] = (p, t.name, t.year, t.season, t.episode, t.detail, fold(t.name))
+                if self.stop:
+                    return False, away
+            if broken:
+                away.append(root)
+        gone = [p for p in known if p not in found and not any(self._under(p, r) for r in away)]
+        with self.lock, self.db:
+            self.db.executemany("INSERT OR REPLACE INTO videos VALUES(?,?,?,?,?,?,?)", found.values())
+            self.db.executemany("DELETE FROM videos WHERE path=?", [(p,) for p in gone])
+        return bool(gone or found.keys() - known), away
+
+    def _videos(self, where, args=()):
+        return [Video(*r) for r in self.q(
+            "SELECT v.path, name, year, season, episode, detail, key, coalesce(pos,0), coalesce(duration,0), coalesce(done,0), coalesce(at,0) "
+            f"FROM videos v LEFT JOIN resume r ON r.path=v.path WHERE {where}", args)]
+
+    def films(self):
+        return sorted(self._videos("season=0 AND episode=0"), key=lambda v: (natural(v.key), v.year))
+
+    def shows(self):
+        """[[episodes in order], ...], one list for each show."""
+        by = {}
+        for v in self._videos("season>0 OR episode>0"):
+            by.setdefault(v.key, []).append(v)
+        for eps in by.values():
+            eps.sort(key=lambda v: (v.season or 999, v.episode, natural(v.path)))         # specials (season 0) last
+        return [by[k] for k in sorted(by, key=natural)]
+
+    def show_of(self, path):
+        """The episodes of the show this file belongs to; empty for anything else."""
+        r = self._videos("v.path=? AND (season>0 OR episode>0)", (path,))
+        return next((eps for eps in self.shows() if eps[0].key == r[0].key), []) if r else []
+
+    @staticmethod
+    def up_next(episodes):
+        """Where to go on: the episode last played if it is unfinished, else the one after it. None when all is watched."""
+        last = max(range(len(episodes)), key=lambda n: episodes[n].at)
+        if not episodes[last].at:
+            return episodes[0]
+        if not episodes[last].done:
+            return episodes[last]
+        return next((e for e in episodes[last + 1:] if not e.done), None)
+
+    def mark(self, videos, done):
+        """Mark as watched or not watched."""
+        for v in videos:
+            if done:
+                self.save_position(v.path, 0, v.duration, True, True)
+            else:
+                self.forget(v.path)
 
     # ---- where a file stopped
     def save_position(self, path, pos, duration, video, done=False):

@@ -7,7 +7,7 @@ import time
 
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon
-from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import media, winapi
@@ -16,10 +16,11 @@ from ..control import Control
 from ..engine import Engine
 from . import theme
 from .core import Bridge, Covers, plural
-from .lists import PlaylistsPage, QueuePage, VideosPage
+from .lists import PlaylistsPage, QueuePage
 from .music import MusicPage
 from .playing import Bar, PlayingPage, tracks_menu
 from .settings import SettingsPage
+from .videos import VideosPage
 
 PAGES = (("music", "Music", "music"), ("playing", "Playing", "now"), ("queue", "Queue", "queue"), ("playlists", "Playlists", "playlist"),
          ("videos", "Videos", "video"), ("settings", "Settings", "settings"))
@@ -37,7 +38,7 @@ class Window(QMainWindow):
         self.bridge = Bridge()
         self.covers = Covers(self.bridge)
         self.scanning = self.scan_again = self.closed = False
-        self.scanner = None
+        self.scanner, self.videos_away = None, []
         self.last_open = 0.0
         self.was_video = False
         self.track = None
@@ -119,7 +120,8 @@ class Window(QMainWindow):
         self.nav_buttons[key].setChecked(True)
         if key == "playing":
             self.pages[key].refresh()
-        (getattr(self.pages[key], "list", None) or self.stack).setFocus()     # not a text box or button: keys are for the player
+        page = self.pages[key]
+        (page.stack.currentWidget() if hasattr(page, "stack") else getattr(page, "list", self.stack)).setFocus()     # not a text box or button: keys are for the player
 
     def set_theme(self):
         """Icons are drawn in the theme's colours, so the pages are made again. A playing video keeps its window."""
@@ -244,6 +246,7 @@ class Window(QMainWindow):
 
         def work():
             try:
+                self.bridge.post(self._videos_scanned, *self.lib.scan_videos())
                 found = self.lib.scan(lambda n, total: self.bridge.post(self._scan_status, f"Reading {n:,} of {total:,}"))
             except Exception as e:
                 found = e
@@ -257,6 +260,11 @@ class Window(QMainWindow):
         if self.scanning and not self.lib.count()[0]:
             m.hint.setText(text)
 
+    def _videos_scanned(self, changed, away):
+        if changed and not self.closed:
+            self.pages["videos"].refresh()
+        self.videos_away = away
+
     def _scanned(self, found):
         self.scanning = False
         if self.closed:
@@ -267,6 +275,8 @@ class Window(QMainWindow):
             self._scan_status(f"The scan stopped: {found}")
             return
         new, gone, away = found
+        away = away + self.videos_away
+        self.pages["videos"].refresh()
         self._scan_status(plural(self.lib.count()[0], "song") + (f" · not found: {', '.join(away)}" if away else ""))
         self.pages["settings"].show_folders()
         if new or gone:
@@ -331,12 +341,12 @@ class Window(QMainWindow):
             act = {K.Key_Right: c.next, K.Key_Left: c.prev, K.Key_Up: lambda: self._volume(5), K.Key_Down: lambda: self._volume(-5)}.get(k)
         elif mod == MOD.ShiftModifier:
             act = {K.Key_Right: lambda: c.seek(60, True), K.Key_Left: lambda: c.seek(-60, True)}.get(k)
-        elif mod == MOD.AltModifier and k == K.Key_Left and self.stack.currentWidget() is self.pages["music"]:
-            act = self.pages["music"].go_back
+        elif mod == MOD.AltModifier and k == K.Key_Left:
+            act = getattr(self.stack.currentWidget(), "go_back", None)
         elif plain:
             if k == K.Key_Space and isinstance(w, QAbstractButton):
                 return False                                # reached with Tab: the space bar presses it
-            grid = isinstance(w, QAbstractItemView) and w is self.pages["music"].grid or isinstance(w, QComboBox)
+            grid = w in (self.pages["music"].grid, self.pages["videos"].grid) or isinstance(w, QComboBox)
             act = {
                 K.Key_Space: c.toggle, K.Key_M: lambda: c.set_muted(not c.muted), K.Key_S: lambda: c.set_shuffle(not c.queue.shuffle),
                 K.Key_R: c.cycle_repeat, K.Key_F: self.toggle_full, K.Key_Escape: self.toggle_full if self.isFullScreen() else None,

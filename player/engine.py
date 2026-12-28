@@ -1,14 +1,12 @@
-"""The playback engine: libmpv, asked to play local files only. Its events arrive on mpv's thread and leave as Qt signals.
-
-The events wait in a deque and only a bare "wake" signal crosses the threads: Qt signals that carry Python objects from
-one thread to another crash now and then (access violation in the event loop).
-"""
+"""The playback engine: libmpv, asked to play local files only. Its events arrive on mpv's thread, wait in a deque, and
+leave as Qt signals once a bare "wake" signal has made the UI's thread fetch them."""
 
 import os
 from collections import deque
 
 from PySide6.QtCore import QObject, Qt, Signal
 
+from . import collector
 from .config import ENGINE
 
 os.environ["PATH"] = str(ENGINE) + os.pathsep + os.environ["PATH"]      # where python-mpv looks for libmpv-2.dll
@@ -33,6 +31,7 @@ class Engine(QObject):
 
     def __init__(self, wid=None, **options):
         super().__init__()
+        collector.start()
         opts = dict(vo="gpu", gpu_context="d3d11", hwdec="auto-safe", audio_display="no", force_window="no", keep_open="no", idle="yes",
                     osd_bar=False, gapless_audio="weak", prefetch_playlist="yes", input_default_bindings=False, input_vo_keyboard=False,
                     input_cursor=False, input_media_keys=False, osd_level=1, osd_font_size=34, osd_duration=1200,

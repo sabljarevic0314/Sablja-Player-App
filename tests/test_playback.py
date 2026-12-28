@@ -158,3 +158,8 @@ def test_never_goes_online(control, tmp_path):
     assert not hits
     with pytest.raises(FileNotFoundError):
         control.engine.play(url)
+
+
+def test_garbage_is_collected_on_the_ui_thread_only(control):
+    import gc
+    assert not gc.isenabled() and control.engine and wait(lambda: gc.get_count()[0] < 2000, 3)

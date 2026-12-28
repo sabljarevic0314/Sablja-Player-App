@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QGridLayout, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
 from .. import __version__, winapi
+from ..media import inside
 from .core import button, label, plural, row, tool
 
 SHORTCUTS = (("Space", "play / pause"), ("← →", "5 seconds back / forward (Shift: 1 minute)"), ("Ctrl + ← →", "previous / next"),
@@ -30,13 +31,20 @@ class SettingsPage(QScrollArea):
         self.lay.setSpacing(14)
         self.lay.addWidget(label("Settings", "title"))
 
-        self.folders = self.card("Music folders", "The app only reads these folders. It never changes, moves or deletes your files.")
-        self.folder_rows = QVBoxLayout()
-        self.folders.addLayout(self.folder_rows)
-        self.status = label("" if self.ctx.scanning else plural(self.lib.count()[0], "song"), muted=True)
-        self.scan = button("Scan now", self.ctx.scan, icon_name="refresh")
-        self.folders.addWidget(row(button("Add folder…", self.add_folder, icon_name="add"), self.scan, self.status, None))
-        self.check(self.folders, "Look for new music when the app starts", "scan_on_start")
+        self.folder_rows = {}
+        for key, title, text in (("folders", "Music folders", "The app only reads these folders. It never changes, moves or deletes your files."),
+                                 ("video_folders", "Video folders", "Films and shows from here appear under Videos. Shows are recognised by "
+                                  "names like “Show S01E02”. A poster.jpg next to a video is used as its picture.")):
+            c = self.card(title, text)
+            self.folder_rows[key] = QVBoxLayout()
+            c.addLayout(self.folder_rows[key])
+            add = button("Add folder…", lambda key=key: self.add_folder(key), icon_name="add")
+            if key == "folders":
+                self.status = label("" if self.ctx.scanning else plural(self.lib.count()[0], "song"), muted=True)
+                c.addWidget(row(add, button("Scan now", self.ctx.scan, icon_name="refresh"), self.status, None))
+                self.check(c, "Look for new music and videos when the app starts", "scan_on_start")
+            else:
+                c.addWidget(row(add, None))
         self.show_folders()
 
         c = self.card("Playback")
@@ -111,28 +119,28 @@ class SettingsPage(QScrollArea):
 
     # ---- folders
     def show_folders(self):
-        while self.folder_rows.count():
-            self.folder_rows.takeAt(0).widget().deleteLater()
-        for f in self.lib.get("folders"):
-            missing = "" if os.path.isdir(f) else "not found right now"
-            self.folder_rows.addWidget(row(label(f), label(missing, muted=True), None,
-                                           tool("delete", f"Take {f} out of the library (the files stay)", lambda f=f: self.drop_folder(f), 16, True)))
+        for key, rows in self.folder_rows.items():
+            while rows.count():
+                rows.takeAt(0).widget().deleteLater()
+            for f in self.lib.get(key):
+                missing = "" if os.path.isdir(f) else "not found right now"
+                rows.addWidget(row(label(f), label(missing, muted=True), None,
+                                   tool("delete", f"Take {f} out of the library (the files stay)",
+                                        lambda key=key, f=f: self.set_folders(key, [x for x in self.lib.get(key) if x != f]), 16, True)))
 
-    def add_folder(self):
-        f = QFileDialog.getExistingDirectory(self.ctx, "Music folder")
-        if f:
-            f = os.path.normpath(f)
-            have = self.lib.get("folders")
-            if any(os.path.normcase(f) == os.path.normcase(x) or f.lower().startswith(x.lower().rstrip("\\") + "\\") for x in have):
-                return self.ctx.toast("This folder is already in the library")
-            self.lib.set("folders", [x for x in have if not x.lower().startswith(f.lower().rstrip("\\") + "\\")] + [f])
-            self.show_folders()
-            self.ctx.scan()
-
-    def drop_folder(self, f):
-        self.lib.set("folders", [x for x in self.lib.get("folders") if x != f])
+    def set_folders(self, key, folders):
+        self.lib.set(key, folders)
         self.show_folders()
         self.ctx.scan()
+
+    def add_folder(self, key):
+        f = QFileDialog.getExistingDirectory(self.ctx, "Music folder" if key == "folders" else "Video folder")
+        if f:
+            f = os.path.normpath(f)
+            have = self.lib.get(key)
+            if any(inside(os.path.join(f, "x"), [x]) for x in have):
+                return self.ctx.toast("This folder is already in the library")
+            self.set_folders(key, [x for x in have if not inside(x, [f])] + [f])
 
     def forget(self):
         if QMessageBox.question(self.ctx, "Forget where files stopped", "Clear the list of videos and every remembered position?") \
