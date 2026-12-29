@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QButtonGroup, QLineEdit, QMenu, QStackedWidget, QVBoxLayout, QWidget
 
-from .core import button, label, plural, popup, row, tab, tool
+from .core import back_button, button, label, plural, popup, row, tab
 from .theme import P, icon
 from .tiles import Card, Cards, Grid, draw_picture
 from .tracks import Group, TrackList, group_paths, paths_menu
@@ -43,7 +43,7 @@ class MusicPage(QWidget):
         self.places = {}                # state -> scroll position, for going back
         self.section = None             # "queue" or "playlists" while one of those is shown
         self.extra = {}                 # their widgets
-        self.back = tool("back", "Back (Alt+Left)", self.go_back, flat=True)
+        self.back = back_button(self.go_back)
         self.title, self.detail = label(name="title"), label(muted=True)
         self.search = QLineEdit(placeholderText="Search (Ctrl+F)", clearButtonEnabled=True, maximumWidth=300, minimumWidth=200)
         self.search.addAction(icon("search", 16, P["muted"]), QLineEdit.ActionPosition.LeadingPosition)

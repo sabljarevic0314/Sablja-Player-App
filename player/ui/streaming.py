@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QInputDialog, QL
 from .. import addons, downloads, quality, titles
 from ..addons import extras, required
 from ..config import DATA
-from .core import button, label, plural, popup, row, seeders_box, tab, tool
+from .core import back_button, button, label, plural, popup, row, seeders_box, tab, tool
 from .saving import summary
 from .theme import P, icon
 from .tiles import Card, Cards, Grid
@@ -28,6 +28,7 @@ KINDS = {"movie": "Movies", "series": "Series", "anime": "Anime", "channel": "Ch
 SLIM = ("id", "type", "name", "poster", "releaseInfo", "imdbRating", "description", "genres", "runtime", "_addon")
 POSTERS = DATA / "posters"
 ICONS = {"movie": "film", "series": "tv", "anime": "star_off", "mylist": "star", "addons": "plug"}
+CARD_SIZES = (75, 100, 125, 150, 175, 200)      # percent; posters are kept in twice the usual size
 TABS_SHOWN, IN_LINE = 18, 6     # add-ons with a tab, and how many of them side by side; more than that go into a menu
 CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 KITSU = "https://anime-kitsu.strem.fun/manifest.json"
@@ -75,21 +76,28 @@ def has_lists(addon):
 
 
 def own_section(addon):
-    """Whether the add-on gets a tab: it has lists or finds sources, and is not one of the two that fill Movies, Series and Anime."""
-    return addon["id"] not in (PRESETS[0][0], PRESETS[1][0]) and (has_lists(addon) or addons.serves(addon, "stream"))
+    """Whether the add-on gets a tab: it has lists or finds sources, and is not Cinemeta, which is Movies and Series already."""
+    return addon["id"] != PRESETS[0][0] and (has_lists(addon) or addons.serves(addon, "stream"))
 
 
 def usable(catalog):
     return required(catalog) <= {"genre", "search"}
 
 
+def in_order(lists):
+    """The lists that go on and can be filtered by genre come first, the popular one before the others: Kitsu's own first
+    one, Trending, ends after 50 titles and has no genres."""
+    return sorted(lists, key=lambda r: (not {"skip", "genre"} <= set(extras(r[1])), "popular" not in f"{r[1].get('name')} {r[1]['id']}".casefold()))
+
+
 def purpose(addon):
     """What an add-on brings and where to find it, for its card."""
     out = []
     if own_section(addon) and has_lists(addon):
-        out.append(f"Has its own tab above, with {plural(sum(usable(c) for _, c in addons.catalogs([addon])), 'list')}")
+        out.append(("Fills Anime, and has" if addon["id"] == PRESETS[1][0] else "Has") +
+                   f" its own tab above, with {plural(sum(usable(c) for _, c in addons.catalogs([addon])), 'list')}")
     elif addons.catalogs([addon]):
-        out.append("Fills " + ("Anime" if addon["id"] == PRESETS[1][0] else "Movies and Series"))
+        out.append("Fills Movies and Series")
     if addons.serves(addon, "stream"):
         out.append("Its own titles play from it" if addons.kept_apart(addon) else
                    "Adds sources to the page of each title" + ("" if has_lists(addon) else ", and has its own tab above"))
@@ -138,11 +146,15 @@ class StreamingPage(QWidget):
         self.genre.activated.connect(lambda _: self.browse())
         self.status = label(muted=True)
         self.play_all = button("Play my list", self.play_list, icon_name="play", primary=True)
-        self.filters = row(self.catalog, self.genre, self.status, None, self.play_all, spacing=10)
+        self.smaller = tool("smaller", "Smaller posters (Ctrl + −)", lambda: self.card_size(-1), 22, flat=True)
+        self.bigger = tool("bigger", "Bigger posters and text (Ctrl + +)", lambda: self.card_size(1), 22, flat=True)
+        self.filters = row(self.catalog, self.genre, self.status, None, self.play_all, self.smaller, self.bigger, spacing=10)
 
         self.posters = Cards(lambda m: str(m.get("name", "Untitled")))
         self.grid = Grid(self.posters, self._card, 150, 222, actions=self._card_buttons)
         self.grid.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.grid.zoomed = self.card_size
+        self._show_card_size()
         self.grid.clicked.connect(lambda i: self.open(self.posters.rows[i.row()]))
         self.grid.activated.connect(lambda i: self.open(self.posters.rows[i.row()]))
         self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -231,7 +243,7 @@ class StreamingPage(QWidget):
 
     def _detail_view(self):
         self.detail = QWidget()
-        self.back = tool("back", "Back (Alt+Left)", self.go_back, flat=True)
+        self.back = back_button(self.go_back)
         self.poster = QLabel(alignment=Qt.AlignmentFlag.AlignCenter)
         self.poster.setFixedSize(200, 296)
         self.name, self.facts = label(name="title", wrap=True), label(muted=True, wrap=True)
@@ -260,7 +272,7 @@ class StreamingPage(QWidget):
             self.quality_group.addButton(b)
             self.quality_tabs[key] = b
         self.quality_row = row(*self.quality_tabs.values(), None, spacing=2)
-        self.provider = QComboBox()
+        self.provider = QComboBox(sizeAdjustPolicy=QComboBox.SizeAdjustPolicy.AdjustToContents)
         self.provider.setAccessibleName("Add-on")
         self.provider.activated.connect(lambda _: self._fill_streams())
         self.seeders = seeders_box(self.ctx.lib, self._fill_streams)
@@ -293,7 +305,7 @@ class StreamingPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         self.keep = button("Add to My list", self.toggle_kept, icon_name="star_off")
         self.resume = button("Continue", lambda: self.play_entry(self.entry_of(self.meta)), icon_name="play", primary=True)
-        lay.addWidget(row(self.back, label("Back", muted=True), None, self.resume, self.keep))
+        lay.addWidget(row(self.back, None, self.resume, self.keep))
         lay.addLayout(body, 1)
         return self.detail
 
@@ -395,6 +407,19 @@ class StreamingPage(QWidget):
             self._show_poster()
 
     # ---- cards
+    def card_size(self, step):
+        """One size up or down; 0: the usual one."""
+        now = self.ctx.lib.get("stream_card")
+        at = min(range(len(CARD_SIZES)), key=lambda n: abs(CARD_SIZES[n] - now))
+        self.ctx.lib.set("stream_card", CARD_SIZES[max(0, min(len(CARD_SIZES) - 1, at + step))] if step else 100)
+        self._show_card_size()
+
+    def _show_card_size(self):
+        percent = self.ctx.lib.get("stream_card")
+        self.grid.set_zoom(percent)
+        self.smaller.setEnabled(percent > CARD_SIZES[0])
+        self.bigger.setEnabled(percent < CARD_SIZES[-1])
+
     def _card(self, m):
         rating = m.get("imdbRating")
         line = "  ·  ".join(str(x) for x in (m.get("releaseInfo"), f"★ {rating}" if rating else None) if x)
@@ -564,7 +589,7 @@ class StreamingPage(QWidget):
             self.filters.hide()
             self.stack.setCurrentWidget(self.addons_page)
             return
-        lists = [(a, c) for a, c in self._catalogs() if required(c) <= {"genre"}]
+        lists = in_order((a, c) for a, c in self._catalogs() if required(c) <= {"genre"})
         names = Counter(str(c.get("name") or c["id"]) for _, c in lists)
         for addon, cat in lists:
             name = str(cat.get("name") or cat["id"])
@@ -932,6 +957,8 @@ class StreamingPage(QWidget):
         self.source_box.show()
         self.streams.clear()
         self.streams.hide()
+        for w in (self.quality_row, self.provider, self.seeders):       # they still tell about the title before
+            w.hide()
         self.stream_status.setText("Choose an episode to see its sources.")
 
     def _fill_episodes(self):
@@ -983,6 +1010,10 @@ class StreamingPage(QWidget):
         self.provider.addItem("All add-ons", None)
         for name in names:
             self.provider.addItem(name, name)
+        origin = next((a for a in self.installed if a["url"] == self.meta.get("_addon")), None) if self.meta else None
+        if origin and origin["name"] not in names and not addons.serves(origin, "stream"):      # not missing: it has none to give
+            self.provider.addItem(f"{origin['name']}: no sources")
+            self.provider.model().item(self.provider.count() - 1).setEnabled(False)
         self.provider.setCurrentIndex(max(0, self.provider.findData(chosen)) if chosen else 0)
         self.provider.setVisible(len(names) > 1)
         self._fill_streams()

@@ -54,12 +54,13 @@ class Cards(QAbstractListModel):
 
 class Grid(QListView):
     """actions(row) gives the hover buttons of a tile as (icon, tip, function), the first one on the right."""
-    BUTTON, GAP = 36, 8
+    GAP = 8
 
     def __init__(self, model, card, width, height, round_=False, actions=None):
         super().__init__(viewMode=QListView.ViewMode.IconMode, resizeMode=QListView.ResizeMode.Adjust, uniformItemSizes=True,
                          movement=QListView.Movement.Static, verticalScrollMode=QListView.ScrollMode.ScrollPerPixel, mouseTracking=True)
         self.actions = actions or (lambda row: [])
+        self.zoomed = None                      # called with 1 or -1 for the wheel with Ctrl
         self.over = self.held = (-1, -1)        # (row, button) under the mouse, and pressed
         self.setModel(model)
         self.painter = CardPainter(self, card, width, height, round_)
@@ -69,6 +70,23 @@ class Grid(QListView):
     def _forget(self):
         self.over = self.held = (-1, -1)
 
+    def set_zoom(self, percent):
+        """Bigger or smaller tiles, with their words and buttons. What was on top stays in sight."""
+        if percent != self.painter.percent:
+            top = self.indexAt(QPoint(self.painter.w // 2, self.painter.h // 2))
+            self.painter.set_zoom(percent)
+            self.doItemsLayout()
+            if top.isValid():
+                self.scrollTo(top, QListView.ScrollHint.PositionAtTop)
+            self.viewport().update()
+
+    def wheelEvent(self, e):
+        if self.zoomed and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if step := e.angleDelta().y():
+                self.zoomed(1 if step > 0 else -1)
+            return e.accept()
+        super().wheelEvent(e)
+
     def at_mouse(self):
         """The row under the mouse, else the current one; -1 for none."""
         i = self.indexAt(self.viewport().mapFromGlobal(self.cursor().pos())) if self.viewport().underMouse() else self.currentIndex()
@@ -76,7 +94,7 @@ class Grid(QListView):
         return i.row() if i.isValid() else -1
 
     def button_box(self, picture, n):
-        b = self.BUTTON
+        b = self.painter.px(36)
         return QRect(picture.right() - self.GAP - (n + 1) * b - n * 6, picture.bottom() - self.GAP - b, b, b)
 
     def _hit(self, pos):
@@ -137,10 +155,19 @@ class CardPainter(QStyledItemDelegate):
 
     def __init__(self, grid, card, width, height, round_):
         super().__init__(grid)
-        self.grid, self.card, self.w, self.h, self.round = grid, card, width, height, round_
+        self.grid, self.card, self.size, self.round = grid, card, (width, height), round_
+        self.set_zoom(100)
+
+    def set_zoom(self, percent):
+        self.percent = percent
+        self.w, self.h = (round(x * percent / 100) for x in self.size)
+
+    def px(self, n):
+        """A length that grows with the tile; words and buttons never get smaller than usual."""
+        return round(n * max(100, self.percent) / 100)
 
     def sizeHint(self, *_):
-        return QSize(self.w + 2 * self.PAD, self.h + 2 * self.PAD + 44)
+        return QSize(self.w + 2 * self.PAD, self.h + 2 * self.PAD + self.px(44))
 
     def box(self, rect):
         return QRect(rect.x() + self.PAD, rect.y() + self.PAD, self.w, self.h)
@@ -157,21 +184,25 @@ class CardPainter(QStyledItemDelegate):
         box = self.box(opt.rect)
         draw_picture(p, box, c.picture, c.icon, box.width() / 2 if self.round else 10, c.part)
         if c.star:
-            p.drawPixmap(box.x() + 8, box.y() + 8, icon_pixmap("star", 20, P["accent"]))
+            p.drawPixmap(box.x() + 8, box.y() + 8, icon_pixmap("star", self.px(20), P["accent"]))
         if i.row() == self.grid.over[0]:
             for n, (name, _tip, _fn) in enumerate(self.grid.actions(i.data(ROLE))):
                 b, hot = self.grid.button_box(box, n), self.grid.over[1] == n
                 p.setPen(QPen(QColor(P["accent"]), 1.5))
                 p.setBrush(QColor(P["accent"] if hot else P["card"]))
                 p.drawEllipse(b)
-                p.drawPixmap(b.center() - QPoint(8, 8), icon_pixmap(name, 18, P["on_accent"] if hot else P["accent"]))
-        bold = QFont(opt.font)
+                s = self.px(18)
+                p.drawPixmap(b.center() - QPoint(s // 2 - 1, s // 2 - 1), icon_pixmap(name, s, P["on_accent"] if hot else P["accent"]))
+        plain = QFont(opt.font)
+        if self.percent > 100:
+            plain.setPixelSize(self.px(14))
+        bold = QFont(plain)
         bold.setWeight(QFont.Weight.DemiBold)
         align = Qt.AlignmentFlag.AlignVCenter | (Qt.AlignmentFlag.AlignHCenter if self.round else Qt.AlignmentFlag.AlignLeft)
-        for text, font, color, y in ((c.title, bold, "text", 6), (c.line, opt.font, "muted", 25)):
+        for text, font, color, y in ((c.title, bold, "text", 6), (c.line, plain, "muted", 25)):
             p.setFont(font)
             p.setPen(QColor(P[color]))
-            line = QRect(box.x() + 2, box.bottom() + y, self.w - 4, 20)
+            line = QRect(box.x() + 2, box.bottom() + self.px(y), self.w - 4, self.px(20))
             p.drawText(line, align, p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, line.width()))
         p.restore()
 

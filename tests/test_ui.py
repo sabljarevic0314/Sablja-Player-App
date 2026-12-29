@@ -394,3 +394,28 @@ def test_theme_from_its_own_box_and_the_card_of_what_plays(win, clip):
     assert wait(lambda: c.paused)
     win.go("music")
     assert not win.rail.isVisible() and win.nav.width() == 96
+
+
+def test_a_start_is_never_in_full_screen(app, tmp_path):
+    """The app was closed during a full screen video: the next start is a big window with working menus."""
+    import base64
+
+    from PySide6.QtWidgets import QWidget
+    from player.library import Library
+    from player.ui.window import Window
+    was = QWidget()
+    was.showFullScreen()
+    lib = Library(tmp_path / "full.db")
+    lib.set("folders", [])
+    lib.set("media_keys", False)
+    lib.set("video_tab", "recent")                                  # a tab that is gone
+    lib.set("geometry", base64.b64encode(bytes(was.saveGeometry())).decode())
+    was.close()
+    w = Window(lib, vo="null", ao="null", gpu_context="auto")
+    try:
+        w.show()
+        assert w.isMaximized() and not w.isFullScreen()
+        w.go("videos")
+        assert w.pages["videos"].tab == "films"
+    finally:
+        w.close()

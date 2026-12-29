@@ -224,3 +224,76 @@ def test_an_addon_that_only_finds_sources_has_its_tab(app, tmp_path, server):
         assert wait(lambda: win.control.path == server + "/two.mkv?7", 10)
     finally:
         win.close()
+
+
+def test_anime_lists_go_on_and_posters_grow(app, tmp_path, server):
+    """Kitsu's first list is short and has no genres: the popular one is shown first. Its tab, and its place among the sources."""
+    from PySide6.QtCore import Qt
+    from player.ui import theme
+    from player.ui.window import Window
+    web = tmp_path / "web"
+
+    def put(path, value):
+        f = web / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps(value), encoding="utf-8")
+
+    def titles(first, n=20):
+        return {"metas": [{"id": f"kitsu-{i}", "type": "series", "name": f"Anime {i}"} for i in range(first, first + n)]}
+    more = [{"name": "genre", "options": ["Action"]}, {"name": "skip"}]
+    put("kitsu/manifest.json", {"id": "community.anime.kitsu", "name": "Anime Kitsu", "types": ["anime", "series"], "idPrefixes": ["kitsu"],
+                                "resources": ["catalog", "meta"], "catalogs": [
+                                    {"type": "anime", "id": "trending", "name": "Trending"},
+                                    {"type": "anime", "id": "airing", "name": "Airing", "extra": more},
+                                    {"type": "anime", "id": "popular", "name": "Most Popular", "extra": more}]})
+    for n in range(4):
+        put("kitsu/catalog/anime/popular" + (f"/skip={20 * n}" if n else "") + ".json", titles(20 * n))
+    put("kitsu/meta/series/kitsu-0.json", {"meta": {"id": "kitsu-0", "type": "series", "name": "Anime 0", "videos": [
+        {"id": "kitsu-e1", "season": 1, "episode": 1}, {"id": "kitsu-e2", "season": 1, "episode": 2}]}})
+    for n in (1, 2):
+        put(f"f{n}/manifest.json", {"id": f"f{n}", "name": f"Finder {n}", "types": ["series"], "resources": ["stream"]})
+        put(f"f{n}/stream/series/kitsu-e1.json", {"streams": [{"url": f"{server}/two.mkv?{n}"}]})
+    lib = Library(tmp_path / "k.db")
+    lib.set("folders", [])
+    lib.set("media_keys", False)
+    lib.set("addon_urls", [f"{server}/{x}/manifest.json" for x in ("kitsu", "f1", "f2")])
+    theme.apply(app, "Black")
+    win = Window(lib, vo="null", ao="null", gpu_context="auto")
+    try:
+        win.show()
+        page = win.pages["streaming"]
+        win.go("streaming")
+        assert wait(lambda: page.loaded, 10)
+        for section in ("anime", f"addon:{server}/kitsu/manifest.json"):
+            page.go(section)
+            assert page.catalog.currentText() == "Most Popular" and page.genre.isVisible() and page.genre.count() == 2
+            assert wait(lambda: page.posters.rows and not page.fetching, 10)
+            for _ in range(5):
+                page.grid.verticalScrollBar().setValue(page.grid.verticalScrollBar().maximum())
+                wait(lambda: not page.fetching, 5)
+            assert wait(lambda: len(page.posters.rows) == 80, 10)
+
+        usual = page.grid.visualRect(page.posters.index(0)).size()
+        for _ in range(9):
+            assert win.key(Qt.Key.Key_Plus, Qt.KeyboardModifier.ControlModifier)
+        assert lib.get("stream_card") == 200 and not page.bigger.isEnabled()
+        assert page.grid.visualRect(page.posters.index(0)).width() > 1.8 * usual.width()
+        page.grid.grab()                                                # painted without trouble
+        page.smaller.click()
+        assert lib.get("stream_card") == 175
+        win.key(Qt.Key.Key_0, Qt.KeyboardModifier.ControlModifier)
+        assert page.grid.visualRect(page.posters.index(0)).size() == usual
+
+        page.open(page.posters.rows[0])
+        assert wait(lambda: page.videos, 10)
+        page.find_streams("kitsu-e1")
+        assert wait(lambda: not page.waiting, 10)
+        names = [page.provider.itemText(n) for n in range(page.provider.count())]
+        assert names == ["All add-ons", "Finder 1", "Finder 2", "Anime Kitsu: no sources"]
+        assert not page.provider.model().item(3).isEnabled()
+        page.back.click()
+        page.open(page.posters.rows[0])                                 # nothing of the last title's sources stays
+        assert wait(lambda: page.episode_box.isVisible(), 10)
+        assert not page.quality_row.isVisible() and not page.provider.isVisible()
+    finally:
+        win.close()

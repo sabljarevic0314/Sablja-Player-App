@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QHBoxLayout, QLabel, Q
                                QStackedWidget, QVBoxLayout, QWidget)
 
 from ..media import VIDEO, clock
-from .core import button, label, plural, popup, row, tab, tool
+from .core import back_button, button, label, plural, popup, row, tab, tool
 from .theme import P, icon
 from .tiles import Card, Cards, Grid
 from .tracks import explore
@@ -25,13 +25,15 @@ def state(v):
 
 
 class VideosPage(QWidget):
-    TABS = (("films", "Movies"), ("shows", "Series"), ("anime", "Anime"), ("recent", "Continue watching"))
-    ICONS = {"films": "film", "shows": "tv", "anime": "star_off", "recent": "history"}
+    TABS = (("films", "Movies"), ("shows", "Series"), ("anime", "Anime"))
+    ICONS = {"films": "film", "shows": "tv", "anime": "star_off"}
 
     def __init__(self, ctx):
         super().__init__(objectName="page")
         self.ctx, self.lib = ctx, ctx.lib
         self.tab = self.lib.get("video_tab", "films")
+        if self.tab not in self.ICONS:               # one that an earlier version had
+            self.tab = "films"
         self.show_key = None                         # the show that is open
         self.listed = []
         self.tabs, self.group = {}, QButtonGroup(self)
@@ -39,7 +41,7 @@ class VideosPage(QWidget):
             b = tab(name, lambda k=key: self.go(k), self.ICONS[key])
             self.group.addButton(b)
             self.tabs[key] = b
-        self.back = tool("back", "Back (Alt+Left)", self.go_back, flat=True)
+        self.back = back_button(self.go_back)
         self.title, self.detail = label(name="title"), label(muted=True)
         self.next = button("Play", self._play_next, icon_name="play", primary=True)
         self.tiles = Cards(lambda r: (r[0] if isinstance(r, list) else r).name, lambda r: r[0].name if isinstance(r, list) else r.path)
@@ -90,25 +92,22 @@ class VideosPage(QWidget):
         self.refresh()
 
     # ---- adding and removing
-    def _kind(self):
-        return self.tab if self.tab != "recent" else "films"
-
     def add_files(self):
         """Into the tab that is open: films, series or anime."""
         kinds = " ".join("*" + e for e in sorted(VIDEO))
-        files, _ = QFileDialog.getOpenFileNames(self, f"Add to {dict(self.TABS)[self._kind()]}", self.lib.get("last_dir") or "", f"Video ({kinds})")
+        files, _ = QFileDialog.getOpenFileNames(self, f"Add to {dict(self.TABS)[self.tab]}", self.lib.get("last_dir") or "", f"Video ({kinds})")
         if files:
             self.lib.set("last_dir", os.path.dirname(files[0]))
             self.add_paths(files)
 
     def add_folder(self):
-        f = QFileDialog.getExistingDirectory(self, f"Add a folder to {dict(self.TABS)[self._kind()]}", self.lib.get("last_dir") or "")
+        f = QFileDialog.getExistingDirectory(self, f"Add a folder to {dict(self.TABS)[self.tab]}", self.lib.get("last_dir") or "")
         if f:
             self.lib.set("last_dir", f)
             self.add_paths([f])
 
     def add_paths(self, paths, kind=None, show=True):
-        kind = kind or self._kind()
+        kind = kind or self.tab
         self.lib.add_videos(paths, kind)
         if show:
             self.go(kind)
@@ -189,8 +188,8 @@ class VideosPage(QWidget):
             self.poster.clear()
 
     def _searched(self, text):
-        if text and (self.show_key or self.tab == "recent"):
-            self.tab, self.show_key = "films" if self.tab == "recent" else self.tab, None
+        if text:
+            self.show_key = None
         self.refresh()
 
     def showEvent(self, e):
@@ -216,35 +215,30 @@ class VideosPage(QWidget):
         at = self.list.verticalScrollBar().value()
         self.list.clear()
         self.upcoming = None
-        view, title, detail = self.show_page, "", ""
+        view, detail = self.show_page, ""
         self.poster_of = None
-        if self.tab == "recent":
-            title = "Continue watching"
-            self._show_recent()
-            hint = "Videos you play appear here, with the place where you stopped."
+        found, name = self.titles(self.tab), dict(self.TABS)[self.tab]
+        eps = next((s for s in found if isinstance(s, list) and s[0].key == self.show_key), None) if self.show_key else None
+        hint = "Reading your folders…" if self.ctx.scanning else f"Nothing in {name} yet. Add files or a whole folder: they stay where they are."
+        if eps:
+            seasons = len({v.season for v in eps if v.season})
+            title = eps[0].name
+            detail = " · ".join(x for x in (plural(seasons, "season") if seasons else "", plural(len(eps), "episode"),
+                                            f"{sum(1 for v in eps if v.done)} watched") if x)
+            self.poster_of = eps[0].path
+            self._show_episodes(eps)
         else:
-            found, name = self.titles(self.tab), dict(self.TABS)[self.tab]
-            eps = next((s for s in found if isinstance(s, list) and s[0].key == self.show_key), None) if self.show_key else None
-            hint = "Reading your folders…" if self.ctx.scanning else f"Nothing in {name} yet. Add files or a whole folder: they stay where they are."
-            if eps:
-                seasons = len({v.season for v in eps if v.season})
-                title = eps[0].name
-                detail = " · ".join(x for x in (plural(seasons, "season") if seasons else "", plural(len(eps), "episode"),
-                                                f"{sum(1 for v in eps if v.done)} watched") if x)
-                self.poster_of = eps[0].path
-                self._show_episodes(eps)
-            else:
-                self.show_key, view = None, self.grid
-                rows = found
-                term = self.search.text().strip().casefold()
-                if term:
-                    rows = [r for r in rows if term in (r[0] if isinstance(r, list) else r).name.casefold()]
-                    hint = f"Nothing found for “{self.search.text().strip()}”."
-                self.tiles.show(rows)
-                title, detail = name, plural(len(rows), "title") if rows else ""
+            self.show_key, view = None, self.grid
+            rows = found
+            term = self.search.text().strip().casefold()
+            if term:
+                rows = [r for r in rows if term in (r[0] if isinstance(r, list) else r).name.casefold()]
+                hint = f"Nothing found for “{self.search.text().strip()}”."
+            self.tiles.show(rows)
+            title, detail = name, plural(len(rows), "title") if rows else ""
         self.list.verticalScrollBar().setValue(at)
         some = self.tiles.rows if view is self.grid else self.list.count()
-        if view is self.grid and self.tab != "recent":
+        if view is self.grid:
             self.listed = [v.path for r in self.tiles.rows for v in (r if isinstance(r, list) else [r])]
         else:
             self.listed = [p for n in range(self.list.count()) if (p := self.list.item(n).data(ROLE))]
@@ -252,7 +246,7 @@ class VideosPage(QWidget):
         if self.poster_of:
             self._show_poster()
         self.empty.setText(hint)
-        self.add.setVisible(self.tab != "recent" and not self.search.text().strip())
+        self.add.setVisible(not self.search.text().strip())
         self.stack.setCurrentWidget(view if some else self.nothing)
         self.title.setText(title)
         self.detail.setText(detail)
@@ -268,31 +262,6 @@ class VideosPage(QWidget):
         i.setToolTip(tip or path or "")
         self.list.addItem(i)
         return i
-
-    def _show_recent(self):
-        """What is unfinished, the next episode of each show, and then what was watched."""
-        shows = {e.path: eps for kind in ("shows", "anime") for eps in self.shows(kind) for e in eps}
-        used, open_, seen = set(), [], []
-        for path, pos, duration, _, done in self.lib.recent_videos():
-            if "://" in path or not os.path.isfile(path):   # streams continue in Streaming; deleted files are not offered
-                continue
-            eps = shows.get(path)
-            if eps:
-                if (eps[0].kind, eps[0].key) in used:
-                    continue
-                used.add((eps[0].kind, eps[0].key))
-                v = self.lib.up_next(eps)
-                if v:
-                    where = state(v) or "next episode"
-                    open_.append((f"{v.name} · {v.label}\n{where}", v.path))
-                else:
-                    seen.append((f"{eps[0].name}\nall episodes watched", eps[0].path))
-                continue
-            name = os.path.splitext(os.path.basename(path))[0]
-            where = "watched" if done else f"{clock(pos)} of {clock(duration)}"
-            (seen if done else open_).append((f"{name}\n{where} · {os.path.dirname(path)}", path))
-        for text, path in open_ + seen:
-            self._line(text, path)
 
     def _show_episodes(self, eps):
         self.upcoming, season = self.lib.up_next(eps), None
@@ -347,15 +316,7 @@ class VideosPage(QWidget):
         path, m = i.data(ROLE), QMenu(self)
         m.addAction("Play", lambda: self.play(path))
         m.addAction("Play from the beginning", lambda: (self.lib.forget(path), self.play(path)))
-        if self.tab == "recent":
-            m.addAction("Add to queue", lambda: self.ctx.add_to_queue([path]))
-            m.addAction("Remove from this list", lambda: self._forget(path))
-            m.addSeparator()
-            m.addAction("Show in Explorer", lambda: explore(path))
-            if v := self.lib.video(path):
-                m.addAction("Remove from the library", lambda: self.remove([v]))
-        else:
-            self._common(m, [v for v in self.lib.show_of(path) if v.path == path])
+        self._common(m, [v for v in self.lib.show_of(path) if v.path == path])
         popup(m, self.list.viewport().mapToGlobal(pos))
 
     def _common(self, m, videos):
@@ -366,7 +327,7 @@ class VideosPage(QWidget):
         if any(v.done or v.pos for v in videos):
             m.addAction("Mark as not watched", lambda: (self.lib.mark(videos, False), self.refresh()))
         sub = m.addMenu("Move to")
-        for kind, name in self.TABS[:3]:
+        for kind, name in self.TABS:
             if kind != videos[0].kind:
                 sub.addAction(name, lambda kind=kind: self.add_paths([v.path for v in videos], kind))
         m.addSeparator()
@@ -410,8 +371,3 @@ class VideosPage(QWidget):
         self.lib.mark(videos, not all(v.done for v in videos))
         self.refresh()
         return True
-
-    def _forget(self, path):
-        for p in [e.path for e in self.lib.show_of(path)] or [path]:
-            self.lib.forget(p)
-        self.refresh()

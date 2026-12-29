@@ -42,7 +42,6 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
 - **Sound**: ten-band equaliser with presets, and separate sliders for speed and pitch. **Mini player**: a small window on top,
   with a visualiser and, under it, the queue or a playlist: double-click plays, drag changes the order, files can be dropped on it. The visualiser follows the sound of local songs.
 - **My list** (in Streaming): saved titles, where each stopped, and Play my list.
-- **Continue watching**: everything unfinished, and the next episode of each show.
 - **Resume**: videos, and audio longer than 20 minutes, continue where they stopped. The last queue comes back, paused.
 - **Drag and drop**: files and folders play at once; on the Queue tab or an open playlist they are added.
 - **Media keys** work while another window is in front.
@@ -59,6 +58,7 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
 - **Your add-ons**: every add-on that has catalogs or finds sources gets its own tab in Streaming. One that only finds
   sources (such as Torrentio) shows the shared lists there, with its own sources first; its results also appear on every title. The poster walls load more as you scroll. Point at a card for play and
   My list, or right-click it.
+- **Bigger posters**: the two magnifiers above the posters, or Ctrl and the mouse wheel, make them and their text larger or smaller (75 % to 200 %).
 - **Sources**: they can be filtered by picture size (4K, 1080p, 720p, SD), by the least number of seeders and by add-on, also beside the player; within one size the
   torrents with the most seeders come first. The size you pick is also used
   for Continue and the next episode, and you can switch source in the player.
@@ -126,6 +126,7 @@ F1 shows them in the app.
 | P | play its best source at once |
 | L | add to or remove from My list |
 | W | watched / not watched |
+| Ctrl + + / − / 0 | bigger, smaller, usual posters and text; also Ctrl and the wheel |
 
 **While a video plays**
 

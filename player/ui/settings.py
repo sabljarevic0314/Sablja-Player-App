@@ -167,7 +167,7 @@ class SettingsPage(QScrollArea):
             self.set_folders(key, [x for x in have if not inside(x, [f])] + [f])
 
     def forget(self):
-        if QMessageBox.question(self.ctx, "Forget where files stopped", "Clear the list of videos and every remembered position?") \
+        if QMessageBox.question(self.ctx, "Forget where files stopped", "Clear every remembered position?") \
                 == QMessageBox.StandardButton.Yes:
             self.lib.forget()
 

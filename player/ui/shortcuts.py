@@ -16,7 +16,7 @@ GROUPS = (
     ("Videos", (("Enter", "play, or open the series"), ("W", "watched / not watched"), ("Delete", "remove from the library (the file stays)"),
                 ("Ctrl + N", "add files to the open tab"), ("Ctrl + Shift + N", "add a folder to the open tab"))),
     ("Streaming", (("Enter", "open the title"), ("P", "play its best source at once"), ("L", "add to or remove from My list"),
-                   ("W", "watched / not watched"))),
+                   ("W", "watched / not watched"), ("Ctrl + + / −", "bigger / smaller posters and text; Ctrl + 0: as usual"))),
     ("While a video plays", (("F, F11, double click", "full screen"), ("A / C", "next sound track / next subtitles"),
                              ("U", "show or hide the list or the sources"), ("O", "stream: try another source"),
                              ("G / H", "subtitles earlier / later"), ("J / K", "sound earlier / later"), ("T", "go to a time"),

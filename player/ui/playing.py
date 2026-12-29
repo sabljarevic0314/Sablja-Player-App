@@ -102,7 +102,7 @@ class Loading(QWidget):
         self.line.setFixedSize(360, 6)
         self.another = button("Try another source", lambda: ctx.pages["streaming"].try_another(self.info()), icon_name="next", primary=True)
         self.again = button("Try again", lambda: ctx.pages["streaming"].play_again(self.info()), icon_name="refresh")
-        self.back = button("Back", ctx.close_opening, icon_name="back")
+        self.back = button("Back", ctx.close_opening, name="back", icon_name="back")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(40, 24, 40, 24)
         lay.setSpacing(12)
@@ -178,7 +178,7 @@ class PlayingPage(QWidget):
         self.loading = Loading(ctx)
         self.stack.addWidget(self.loading)
 
-        self.browse = button("Music library", lambda: ctx.go(self.HOME[self.kind][0]), icon_name="back")
+        self.browse = button("Music library", lambda: ctx.go(self.HOME[self.kind][0]), name="back", icon_name="back")
         self.heading = Elided()
         self.heading.setObjectName("section")
         self.episodes = QComboBox()

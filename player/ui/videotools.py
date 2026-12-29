@@ -105,7 +105,7 @@ class Tools:
             m.addAction("Remove from the library", lambda: (c.stop(), ctx.pages["videos"].remove([v])))
         elif c.path and not c.remote:
             sub = m.addMenu("Add to the library")
-            for kind, name in ctx.pages["videos"].TABS[:3]:
+            for kind, name in ctx.pages["videos"].TABS:
                 sub.addAction(name, lambda kind=kind, path=c.path: ctx.pages["videos"].add_paths([path], kind, show=False))
         return m
 

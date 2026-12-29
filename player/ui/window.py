@@ -59,6 +59,7 @@ class Window(QMainWindow):
         self.scanner, self.videos_away = None, []
         self.last_open = 0.0
         self.was_video = False
+        self.was_max = False             # before full screen
         self.track = None
         self.stream = None               # what was started from the Streaming page
         self.last_stream = None          # the same, also after it stopped: Play opens it again
@@ -99,6 +100,8 @@ class Window(QMainWindow):
         self.resize(1180, 760)
         if g := library.get("geometry"):
             self.restoreGeometry(QByteArray(base64.b64decode(g)))
+            if self.isFullScreen():     # full screen belongs to a video that plays, never to the start
+                self.setWindowState(Qt.WindowState.WindowMaximized)
         if library.get("scan_on_start"):
             QTimer.singleShot(300, self.scan)
         if getattr(sys, "frozen", False):
@@ -676,6 +679,9 @@ class Window(QMainWindow):
             return False
         if ctrl:
             act = {K.Key_Right: lambda: self.step(1), K.Key_Left: lambda: self.step(-1), K.Key_Up: lambda: self._volume(5), K.Key_Down: lambda: self._volume(-5)}.get(k)
+            if self.stack.currentWidget() is self.pages["streaming"]:
+                size = self.pages["streaming"].card_size
+                act = act or {K.Key_Plus: lambda: size(1), K.Key_Equal: lambda: size(1), K.Key_Minus: lambda: size(-1), K.Key_0: lambda: size(0)}.get(k)
         elif mod == MOD.ShiftModifier:
             act = {K.Key_Right: lambda: c.seek(60, True), K.Key_Left: lambda: c.seek(-60, True)}.get(k)
         elif mod == MOD.AltModifier and k == K.Key_Left:
@@ -748,7 +754,9 @@ class Window(QMainWindow):
             self.top.show()
             self.outer.addWidget(self.bar)
             self.bar.show()
-            self.showMaximized() if self.was_max else self.showNormal()
+            self.showNormal()
+            if self.was_max:                # not straight from full screen: Qt would keep the wrong size and state
+                self.showMaximized()
             self._frame()
         elif self.control.video:
             self.go("playing")

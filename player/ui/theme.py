@@ -24,7 +24,8 @@ ICONS = dict(play="\ue768", pause="\ue769", prev="\ue892", next="\ue893", shuffl
              add="\ue710", delete="\ue74d", back="\ue72b", refresh="\ue72c", open="\ue8e5", music="\uec4f", stop="\ue71a", now="\ue7f4",
              history="\ue81c", up="\ue74a", edit="\ue70f", export="\ue74e", globe="\ue774", effects="\ue9e9", mini="\ue8a7", heart="\ueb52", sun="\ue706", moon="\ue708", download="\ue896", star="\ue735", star_off="\ue734",
              more="\ue712", close="\ue711", check="\ue73e", camera="\ue722", info="\ue946", pip="\ue8a7", link="\ue71b",
-             keyboard="\ue765", minimize="\ue921", maximize="\ue922", restore="\ue923", shut="\ue8bb", film="\ue8b2", tv="\ue7f4", plug="\uea86")
+             keyboard="\ue765", minimize="\ue921", maximize="\ue922", restore="\ue923", shut="\ue8bb", film="\ue8b2", tv="\ue7f4", plug="\uea86",
+             bigger="\ue8a3", smaller="\ue71f")
 
 
 def icon_font(px):
@@ -136,6 +137,8 @@ QPushButton:hover { background: %(card_hi)s; border-color: %(accent2)s; }
 QPushButton:focus { border-color: %(accent)s; }
 QPushButton:disabled { color: %(muted)s; }
 QPushButton#primary { background: %(neon)s; color: %(on_accent)s; border-color: %(accent)s; font-weight: 600; }
+QPushButton#back { background: %(select)s; border: 2px solid %(accent)s; border-radius: 12px; padding: 8px 20px 8px 14px; font-size: 16px; font-weight: 700; }
+QPushButton#back:hover { background: %(card_hi)s; border-color: %(accent2)s; }
 QPushButton#tab { border: none; border-bottom: 3px solid transparent; border-radius: 0; background: transparent; color: %(muted)s;
                   padding: 8px 12px 6px 12px; font-weight: 600; }
 QPushButton#tab:hover { color: %(accent2)s; border-bottom-color: %(line)s; }

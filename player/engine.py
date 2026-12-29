@@ -47,6 +47,8 @@ class Engine(QObject):
                     input_cursor=False, input_media_keys=False, osd_level=1, osd_font_size=34, osd_duration=1200,
                     sub_auto="fuzzy", stream_buffer_size="1MiB", screenshot_format="png", sub_codepage="cp1250", volume_max=200, cursor_autohide="no", audio_client_name="Sablja Player",
                     reset_on_next_file="aid,vid,sid,sub-delay,audio-delay")
+        # mpv's usual two-step scaler mixes up the colours of a picture from the graphics card that is turned by 90 or 270 degrees
+        opts["cscale"] = "bicubic_fast"
         opts |= LOCAL_ONLY | options
         if wid:
             opts["wid"] = str(int(wid))

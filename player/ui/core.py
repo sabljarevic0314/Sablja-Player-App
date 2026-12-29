@@ -207,6 +207,13 @@ def button(text, slot, name=None, icon_name=None, primary=False):
     return b
 
 
+def back_button(slot, text="Back"):
+    """The way back, easy to see and to hit."""
+    b = button(text, slot, name="back", icon_name="back")
+    b.setToolTip("Back (Alt+Left)")
+    return b
+
+
 def tab(text, slot, icon_name=None):
     """One of the tabs on top of a section."""
     b = QPushButton(f" {text}" if icon_name else text, checkable=True, objectName="tab", cursor=Qt.CursorShape.PointingHandCursor)

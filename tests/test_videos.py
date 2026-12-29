@@ -90,8 +90,7 @@ def test_page(win, films, monkeypatch):  # noqa: F811
     c.stop()
     win.go("videos")
     assert p.next.text() == " Continue S01E02"
-    p.go("recent")
-    assert p.list.count() == 1 and p.list.item(0).text().startswith("Show · S01E02 · Two\n0:06 of 0:08")
+    assert "recent" not in p.tabs
     p.go("shows")
     p._open_tile(p.tiles.rows[0])
     press(win, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
