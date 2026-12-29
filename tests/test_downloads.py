@@ -195,7 +195,7 @@ def test_a_stream_is_not_a_download(tmp_path, monkeypatch):
     quiet = {"enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False}
     pack = tmp_path / "seed" / "Film"
     pack.mkdir(parents=True)
-    film = os.urandom(120 * MB + 12345)
+    film = os.urandom(30 * MB + 12345)
     (pack / "a.nfo").write_bytes(b"x" * 1000)           # so that the film does not begin with a piece
     (pack / "film.mkv").write_bytes(film)
     store = lt.file_storage()
@@ -209,7 +209,7 @@ def test_a_stream_is_not_a_download(tmp_path, monkeypatch):
     seed.add_torrent(p)
     cache = tmp_path / "cache"
     backend = torrent.TorrentBackend(folder=cache)
-    backend.ahead, backend.margin, backend.behind, backend.spare = 8 * MB, 2 * MB, 2 * MB, 10 * MB
+    backend.ahead, backend.margin, backend.behind, backend.spare = 3 * MB, MB, MB, 4 * MB
     backend.session.apply_settings({**quiet, "listen_interfaces": "127.0.0.1:0"})
     stream, kept = {"infoHash": str(info.info_hash())}, []
     add = backend._add
@@ -248,14 +248,14 @@ def test_a_stream_is_not_a_download(tmp_path, monkeypatch):
         paused = torrent.on_drive(cache)
         got, most = 0, 0
         with urlopen(url, timeout=60) as r:
-            while data := r.read(MB):
+            while data := r.read(MB // 4):
                 assert data == film[got:got + len(data)], got
                 got += len(data)
                 most = max(most, torrent.on_drive(cache))
-                time.sleep(0.05)
+                time.sleep(0.025)
         print(f"paused {paused / MB:.1f} MB, most {most / MB:.1f} MB of {len(film) / MB:.1f}, pieces kept {kept}")
-        assert paused < 20 * MB                         # a paused player does not fetch the film
-        assert got == len(film) and most < 45 * MB
+        assert paused < 12 * MB                         # a paused player does not fetch the film
+        assert got == len(film) and most < 20 * MB
         assert not refused                              # what stayed was taken as it is, the film not read through
         assert len(kept) > 2 and max(kept) > 0          # and what lay ahead was not fetched twice
         with urlopen(Request(url, headers={"Range": f"bytes={MB}-{3 * MB - 1}"}), timeout=60) as r:

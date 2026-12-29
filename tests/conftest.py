@@ -1,9 +1,18 @@
+import atexit
 import os
+import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
-os.environ["SABLJA_DATA_DIR"] = tempfile.mkdtemp(prefix="sablja-player-test-")      # never the real library
+# Everything a run writes, pytest's own folders too, lies in this one folder, and goes with it at the end.
+MINE = Path(tempfile.mkdtemp(prefix="sablja-player-test-"))
+atexit.register(shutil.rmtree, MINE, ignore_errors=True)
+for old in MINE.parent.glob("sablja-player-test-*"):                # of runs that were killed
+    if time.time() - old.stat().st_mtime > 3600:
+        shutil.rmtree(old, ignore_errors=True)
+os.environ["SABLJA_DATA_DIR"] = str(MINE / "data")                  # never the real library
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -12,6 +21,14 @@ from PySide6.QtCore import QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 CLIPS = Path(__file__).parent / "clips"
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config):
+    if not config.option.basetemp:
+        config.option.basetemp = str(MINE / "tmp")
+        config.option.tmp_path_retention_policy = "none"
+        config._inicache["tmp_path_retention_policy"] = "none"      # each test's folder goes when the test ends
 
 
 @pytest.fixture(scope="session")

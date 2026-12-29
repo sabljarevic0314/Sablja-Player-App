@@ -21,3 +21,13 @@ def test_download_runs_only_what_matches(monkeypatch, tmp_path):
         with pytest.raises(RuntimeError):
             updater.download({"tag": "v8", "asset": asset | bad})
     assert not list(tmp_path.glob("*v8*"))
+
+
+def test_used_installers_are_deleted(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    old = [f"SabljaPlayer-Setup-v{__version__}.exe", "SabljaPlayer-Setup-v0.9.0.exe", "SabljaPlayer-Setup-v0.9.0.exe.part"]
+    keep = ["SabljaPlayer-Setup-v99.0.exe", "SabljaMangaReaderApp-Setup-0.1.0.exe", "SabljaPlayer-Setup-mine.exe"]
+    for name in old + keep:
+        (tmp_path / name).write_bytes(b"x")
+    updater.clean()
+    assert sorted(f.name for f in tmp_path.iterdir()) == sorted(keep)

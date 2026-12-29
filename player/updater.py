@@ -50,6 +50,16 @@ def latest():
             "notes": str(j.get("body") or "").strip()[:3000], "asset": asset}
 
 
+def clean():
+    """Delete installers this app has fetched: those of this version and older ones have done their work."""
+    for name in os.listdir(tempfile.gettempdir()):
+        if (m := re.fullmatch(r"SabljaPlayer-Setup-(v?[\d.]+)\.exe(\.part)?", name)) and not newer(m[1]):
+            try:
+                os.remove(os.path.join(tempfile.gettempdir(), name))
+            except OSError:
+                pass                    # it still runs: next time
+
+
 def download(info):
     """The installer, in %TEMP%. It is run only when its size and SHA-256 are what GitHub says."""
     asset = info.get("asset") or {}

@@ -11,7 +11,7 @@ from PySide6.QtGui import QCursor, QIcon
 from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QListView, QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
-from .. import media, winapi
+from .. import media, updater, winapi
 from ..config import APP_NAME, ASSETS
 from ..control import Control
 from ..engine import Engine
@@ -106,6 +106,8 @@ class Window(QMainWindow):
             QTimer.singleShot(300, self.scan)
         if getattr(sys, "frozen", False):
             QTimer.singleShot(4000, self.updates.check)
+            if updater.running_installed():
+                QTimer.singleShot(30_000, self, updater.clean)      # by then the installer that started this version has ended
 
     # ---- layout
     def _build(self):
