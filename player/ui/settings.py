@@ -3,7 +3,7 @@
 import os
 import webbrowser
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
 from .. import __version__, winapi
@@ -18,7 +18,18 @@ class SettingsPage(QScrollArea):
         self.ctx, self.lib = ctx, ctx.lib
         self.setWidgetResizable(True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.build()
+        self.folder_rows = {}
+
+    def showEvent(self, e):
+        """Made when it is first opened: it has more widgets than all the rest, and each makes a change of theme slower."""
+        if not self.folder_rows:
+            self.build()
+        super().showEvent(e)
+
+    def say(self, text):
+        """About the search for music."""
+        if self.folder_rows:
+            self.status.setText(text)
 
     def build(self):
         body = QWidget()
@@ -29,7 +40,6 @@ class SettingsPage(QScrollArea):
         c = self.card("Support Sablja Player", "Free, with no ads and no tracking. If you enjoy it, you can buy its maker a coffee.")
         c.addWidget(row(button("Support on Ko-fi", lambda: webbrowser.open("https://ko-fi.com/sabljarevic"), icon_name="heart", primary=True), None))
 
-        self.folder_rows = {}
         for key, title, text in (("folders", "Music folders", "The app only reads these folders. It never changes, moves or deletes your files."),
                                  ("video_folders", "Video folders", "Films and shows from here appear under Videos. Shows are recognised by "
                                   "names like “Show S01E02”. A poster.jpg next to a video is used as its picture.")):
@@ -64,9 +74,13 @@ class SettingsPage(QScrollArea):
         c = self.card("Streaming")
         self.choice(c, "Streamed torrents may keep on this PC", "torrent_cache_gb",
                     ((5, "5 GB"), (20, "20 GB"), (50, "50 GB"), (100, "100 GB"), (0, "No limit")), lambda: None)
+        where = label(self.lib.get("download_folder") or "Asked at the first download", muted=True)
+        self.ctx.saving.moved.connect(where.setText)
+        c.addWidget(row(label("Downloads are saved in"), None, where, button("Change…", self.ctx.saving.choose)))
 
         c = self.card("Look")
-        self.choice(c, "Theme", "theme", (("Black", "Neon night"), ("White", "Neon day")), self.ctx.set_theme)
+        self.choice(c, "Theme", "theme", (("Black", "Neon night"), ("White", "Neon day")),
+                    lambda: QTimer.singleShot(0, self.ctx, self.ctx.set_theme))        # not at once: it takes this very box away
         self.check(c, "Show pictures and a few words about artists (sends the artist's name to Deezer and Wikipedia)", "artist_info")
 
         c = self.card("Windows", "Adds the app to Explorer's “Open with” for your user. To make it the default player, choose it "

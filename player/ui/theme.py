@@ -113,7 +113,8 @@ QProgressBar#loading { background: %(line)s; border: none; border-radius: 3px; }
 QProgressBar#loading::chunk { border-radius: 3px; background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %(accent)s, stop:1 %(accent2)s); }
 #rail { background: %(card)s; border: 1px solid %(accent2)s; border-radius: 12px; }
 #rail QToolButton { border: none; border-radius: 13px; padding: 5px; }
-#rail QLabel { font-size: 11px; }
+#rail QLabel { font-size: 14px; font-weight: 600; }
+#rail QLabel[muted="true"] { font-size: 12px; font-weight: 400; }
 #nav QToolButton:hover { background: %(card_hi)s; }
 #nav QToolButton:checked { background: %(select)s; color: %(text)s; border-color: %(accent)s; }
 #bar { background: %(surface)s; border-top: 1px solid %(line)s; }

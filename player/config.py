@@ -28,6 +28,8 @@ DEFAULTS = {
     "mini_list": True,              # the mini player shows its list
     "mini_size": [420, 540],
     "stream_quality": "all",        # all / 4K / 1080p / 720p / SD: which sources are shown and played
+    "stream_seeders": 0,            # torrents that fewer people share are neither shown nor played; 0: all are
+    "download_folder": "",          # where films and episodes from Streaming are saved; "" asks
     "scan_on_start": True,
     "update_auto": True,            # look for a newer version once a day (installed or built app)
     "media_keys": True,             # play/pause/next keys work while another window is in front

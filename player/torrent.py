@@ -107,6 +107,7 @@ class TorrentBackend:
             make_room(self.root, limit_gb * 1024 ** 3)      # before the session opens any of them
         self.torrents = {}
         self.current = self.opening = None
+        self.saving = {}                # info hash -> [{"index": file}]: downloads, which go on whatever is watched
         self.closed = False
         self.session = lt.session({
             "listen_interfaces": "0.0.0.0:0",
@@ -124,10 +125,12 @@ class TorrentBackend:
             "peer_connect_timeout": 7,
             "request_timeout": 10,
             "strict_end_game_mode": False,
+            # Until a file is chosen nothing is wanted, and complete peers would be sent away and not met again for a minute
+            "close_redundant_connections": False,
         })
         self.facts = {}                 # about the torrent in use: peers, seeds, rate (bytes a second), done (0-1)
         self.lonely = self.asked = time.monotonic()
-        self.reads = {}                 # (info hash, piece) -> [event, bytes]: pieces on their way out of libtorrent
+        self.reads = {}                 # (info hash, piece) -> [[event, bytes]]: who waits for a piece on its way out of libtorrent
         self.alerts = threading.Thread(target=self._alerts, name="sablja-torrent-alerts", daemon=True)
         self.alerts.start()
         backend = self
@@ -198,14 +201,15 @@ class TorrentBackend:
             self.torrents[key] = _Torrent(handle, None, root, ())
             return key, self.torrents[key]
 
-    def prepare(self, stream, timeout=90, dropped=lambda: False):
+    def prepare(self, stream, timeout=90, dropped=lambda: False, watch=True):
         """Fetch metadata and return torrent files while pieces begin buffering. dropped: tells that nobody waits any more."""
         key, item = self._get_torrent(stream)
-        self.opening = key
+        if watch:
+            self.opening = key
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.closed or dropped():
-                if not self.closed and not (self.current and self.current[0] == key) and self.opening == key:
+                if watch and not self.closed and not (self.current and self.current[0] == key) and self.opening == key and key not in self.saving:
                     item.handle.pause()
                 raise RuntimeError("Not wanted any more")
             try:
@@ -239,9 +243,10 @@ class TorrentBackend:
         if self.current and self.current != (offer.key, file.index):
             self.pause_current()
         storage = item.info.files()
-        priorities = [0] * storage.num_files()
-        priorities[file.index] = 7
-        item.handle.prioritize_files(priorities)
+        self.current = (offer.key, file.index)
+        if self.opening == offer.key:
+            self.opening = None
+        self._prioritize(offer.key, item)
         item.handle.set_sequential_download(True)
         item.handle.resume()
         item.handle.clear_piece_deadlines()
@@ -249,9 +254,76 @@ class TorrentBackend:
         self._want(item, offset // piece_size, (offset + file.size - 1) // piece_size)
         for piece in range((offset + max(0, file.size - TAIL)) // piece_size, (offset + file.size - 1) // piece_size + 1):
             item.handle.set_piece_deadline(piece, 2000)
-        self.current = (offer.key, file.index)
         path = quote(Path(file.path).name)
         return f"http://127.0.0.1:{self.server.server_port}/{offer.key}/{file.index}/{path}"
+
+    def _prioritize(self, key, item):
+        """Only what is watched and what is being saved is fetched, the first before the second."""
+        with self.lock:
+            wanted = [0] * item.info.files().num_files()
+            for save in self.saving.get(key, ()):
+                if save["index"] is not None:
+                    wanted[save["index"]] = 4
+            if self.current and self.current[0] == key:
+                wanted[self.current[1]] = 7
+            item.handle.prioritize_files(wanted)
+
+    def save(self, stream, pick, begin, tell, dropped):
+        """Copy a whole video out of a torrent while it arrives. pick(videos) chooses it; begin(suffix, size) opens the file;
+        tell(bytes) hears how far it is, and raises to end it."""
+        key = self._key(stream, self._magnet(stream))
+        me = {"index": None}
+        with self.lock:
+            fresh = key not in self.torrents and not (self.root / re.sub(r"[^a-zA-Z0-9_-]", "_", key)).exists()
+            self.saving.setdefault(key, []).append(me)
+        try:
+            offer = self.prepare(stream, dropped=dropped, watch=False)
+            videos = [f for f in offer.files if f.video]
+            if not videos:
+                raise ValueError("There is no video in this torrent.")
+            file, item = pick(videos), self.torrents[key]
+            have = item.handle.file_progress()[file.index]
+            if shutil.disk_usage(self.root).free < file.size - have + 50 * 1024 ** 2:
+                raise OSError("Not enough room on the drive with the app's data, where a torrent is gathered first.")
+            me["index"] = file.index
+            self._prioritize(key, item)
+            item.handle.set_sequential_download(True)
+            item.handle.resume()
+            offset, piece_size = item.info.files().file_offset(file.index), item.info.piece_length()
+            at, stop = offset, offset + file.size
+            with begin(Path(file.path).suffix.lower(), file.size) as out:
+                target = Path(out.name).resolve()
+                if target.drive == self.root.resolve().drive and shutil.disk_usage(self.root).free < 2 * file.size - have:
+                    raise OSError("Not enough room: until it is complete, the video lies on this drive twice.")
+                while at < stop:
+                    data = self._piece(item, at // piece_size, None, dropped, timeout=float("inf"))
+                    if data is None:
+                        raise RuntimeError("Not wanted any more")
+                    skip = at % piece_size
+                    out.write(chunk := memoryview(data)[skip:skip + stop - at])
+                    at += len(chunk)
+                    tell(at - offset)
+        finally:
+            with self.lock:
+                self.saving[key].remove(me)
+                if not self.saving[key]:
+                    del self.saving[key]
+                self._let_go(key, fresh)
+
+    def _let_go(self, key, fresh):
+        """A download ended. fresh: the torrent was here only for it, and what it gathered would lie on the drive twice."""
+        item = self.torrents.get(key)
+        if self.closed or not item or not item.handle.is_valid():
+            return
+        if item.info:
+            self._prioritize(key, item)
+        if key in self.saving or key in (self.opening, self.current and self.current[0]):
+            return
+        if fresh:
+            del self.torrents[key]
+            self.session.remove_torrent(item.handle, lt.session.delete_files)
+        else:
+            item.handle.pause()
 
     @staticmethod
     def _range(handler, size):
@@ -280,10 +352,11 @@ class TorrentBackend:
                 self._look()
             for alert in self.session.pop_alerts():
                 if isinstance(alert, lt.read_piece_alert):
-                    with self.lock:
-                        read = self.reads.get((str(alert.handle.info_hash()), int(alert.piece)))
-                    if read:
-                        read[1] = None if alert.error.value() else bytes(alert.buffer)
+                    with self.lock:                         # taken out: kept here, a whole film would stay in memory
+                        waiting = self.reads.pop((str(alert.handle.info_hash()), int(alert.piece)), ())
+                    data = None if alert.error.value() or not waiting else bytes(alert.buffer)
+                    for read in waiting:
+                        read[1] = data
                         read[0].set()
 
     def _look(self):
@@ -333,22 +406,31 @@ class TorrentBackend:
         except OSError:
             return True
 
-    def _piece(self, item, piece, last, connection, timeout=240):
+    def _piece(self, item, piece, last, gone, timeout=240):
         """The piece's bytes from libtorrent itself. Not read from the file: a piece counts as had before it is
-        written there, and reading too early gives zeros, which the player shows as green blocks."""
+        written there, and reading too early gives zeros, which the player shows as green blocks.
+        gone() tells that nobody waits any more. last: the file's last piece, to ask for it and the next ones at once; None
+        for a download, which takes them as they come."""
         key = (str(item.handle.info_hash()), piece)
-        end, asked = time.monotonic() + timeout, 0.0
+        end, asked = time.monotonic() + timeout, 0.0 if last is not None else time.monotonic()
         read = None
-        while time.monotonic() < end and not self.closed and not self._gone(connection):
+        while time.monotonic() < end and not self.closed and not gone():
             if not item.handle.have_piece(piece):
+                if last is None:
+                    if time.monotonic() - asked > 60:       # nothing for a minute: look for more people
+                        self._call(item)
+                        asked = time.monotonic()
+                    time.sleep(0.1)
+                    continue
                 if time.monotonic() - asked > 1:            # again and again: a seek elsewhere clears the deadlines
                     self._want(item, piece, last)
                     asked = time.monotonic()
                 time.sleep(0.03)
                 continue
             if read is None:
+                read = [threading.Event(), None]
                 with self.lock:
-                    read = self.reads[key] = [threading.Event(), None]
+                    self.reads.setdefault(key, []).append(read)
                 item.handle.read_piece(piece)
             if read[0].wait(0.2):
                 if read[1] is not None:
@@ -382,10 +464,10 @@ class TorrentBackend:
         piece_size = item.info.piece_length()
         at, stop = offset + start, offset + end + 1          # places in the torrent as a whole
         last = (offset + size - 1) // piece_size
-        data = None
+        data, gone = None, lambda: self._gone(handler.connection)
         if not head:
             item.handle.clear_piece_deadlines()             # what was wanted before a seek can wait
-            data = self._piece(item, at // piece_size, last, handler.connection)
+            data = self._piece(item, at // piece_size, last, gone)
             if data is None:
                 return handler.send_error(504, "Timed out waiting for torrent data")
         handler.send_response(206 if partial else 200)
@@ -407,16 +489,19 @@ class TorrentBackend:
                 if at >= stop or not chunk:
                     return
                 self._want(item, at // piece_size, last)
-                data = self._piece(item, at // piece_size, last, handler.connection)
+                data = self._piece(item, at // piece_size, last, gone)
         except (BrokenPipeError, ConnectionError, OSError):
             return
 
     def pause_current(self):
-        if self.current:
-            item = self.torrents.get(self.current[0])
-            if item and item.handle.is_valid():
+        now, self.current = self.current, None
+        item = self.torrents.get(now[0]) if now else None
+        if item and item.handle.is_valid():
+            if now[0] in self.saving and not self.closed:       # a download from it goes on
+                item.handle.clear_piece_deadlines()
+                self._prioritize(now[0], item)
+            else:
                 item.handle.pause()
-        self.current = None
 
     def close(self):
         self.closed = True

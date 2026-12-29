@@ -56,12 +56,14 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
   waits it says what for, with the number of people and the speed for torrents.
 - **Languages**: the Audio button under the video lists its sound tracks, and there and in Settings a language can be chosen that
   is taken whenever a video has it; the same for subtitles.
-- **Your add-ons**: an add-on with its own catalogs gets its own tab in Streaming. One that only finds sources (such as Torrentio)
-  has no tab; its results appear on every title. The poster walls load more as you scroll. Point at a card for play and
+- **Your add-ons**: every add-on that has catalogs or finds sources gets its own tab in Streaming. One that only finds
+  sources (such as Torrentio) shows the shared lists there, with its own sources first; its results also appear on every title. The poster walls load more as you scroll. Point at a card for play and
   My list, or right-click it.
-- **Sources**: they can be filtered by picture size (4K, 1080p, 720p, SD) and by add-on; within one size the
+- **Sources**: they can be filtered by picture size (4K, 1080p, 720p, SD), by the least number of seeders and by add-on, also beside the player; within one size the
   torrents with the most seeders come first. The size you pick is also used
   for Continue and the next episode, and you can switch source in the player.
+- **Downloads**: Download in the player, or a right click on a source, saves the film or episode as a file in a folder you choose.
+  Two run at a time, also while something else plays. They stop when the app is closed.
 - **Players**: Music, Videos and Streaming each have their own: cover, visualiser and Up next for music; picture and playlist
   for video; picture, episodes and sources for streams. Subtitles come from the file, a file you pick, or the OpenSubtitles add-on;
   long lists open in a searchable box.

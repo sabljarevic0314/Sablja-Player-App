@@ -15,7 +15,7 @@ from test_videos import films  # noqa: F401
 
 class Watch(QObject):
     """Every window that appears."""
-    KNOWN = {"Window", "MiniPlayer", "Effects", "Picker", "Colours", "Info", "Shortcuts", "QMenu", "QTipLabel", "QComboBoxPrivateContainer"}
+    KNOWN = {"Window", "MiniPlayer", "Effects", "Picker", "Colours", "Info", "Shortcuts", "DownloadsWindow", "QMenu", "QTipLabel", "QComboBoxPrivateContainer"}
 
     def __init__(self):
         super().__init__()

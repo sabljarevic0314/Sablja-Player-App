@@ -9,11 +9,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QToolTip, QWidget
+from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QToolTip, QWidget
 
 from .. import frames, tags
 from ..config import COVERS
 from ..media import clock
+from ..quality import SEEDERS
 from .theme import P, icon
 
 
@@ -215,6 +216,19 @@ def tab(text, slot, icon_name=None):
         b.setIcon(icon(icon_name, 16, P["muted"], P["accent"]))
     b.clicked.connect(lambda: slot())
     return b
+
+
+def seeders_box(lib, changed):
+    """Hides torrents that few people share. The choice is kept, and is the same wherever sources are listed."""
+    box = QComboBox()
+    box.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    box.setAccessibleName("Least number of seeders")
+    box.setToolTip("Seeders (👤) are the people who share a torrent. With few of them it starts slowly or not at all.")
+    for n in SEEDERS:
+        box.addItem(f"{n}+ seeders" if n else "Any seeders", n)
+    box.setCurrentIndex(max(0, box.findData(lib.get("stream_seeders"))))
+    box.activated.connect(lambda _: (lib.set("stream_seeders", box.currentData()), changed()))
+    return box
 
 
 def popup(menu, at):

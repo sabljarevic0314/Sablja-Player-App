@@ -14,10 +14,11 @@ from PySide6.QtGui import QColor, QGuiApplication, QImage, QPixmap
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QInputDialog, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem,
                                QMenu, QMessageBox, QPushButton, QScrollArea, QStackedWidget, QVBoxLayout, QHBoxLayout, QWidget)
 
-from .. import addons, quality, titles
+from .. import addons, downloads, quality, titles
 from ..addons import extras, required
 from ..config import DATA
-from .core import button, label, plural, popup, row, tab, tool
+from .core import button, label, plural, popup, row, seeders_box, tab, tool
+from .saving import summary
 from .theme import P, icon
 from .tiles import Card, Cards, Grid
 
@@ -27,7 +28,7 @@ KINDS = {"movie": "Movies", "series": "Series", "anime": "Anime", "channel": "Ch
 SLIM = ("id", "type", "name", "poster", "releaseInfo", "imdbRating", "description", "genres", "runtime", "_addon")
 POSTERS = DATA / "posters"
 ICONS = {"movie": "film", "series": "tv", "anime": "star_off", "mylist": "star", "addons": "plug"}
-TABS_SHOWN = 6                  # more add-ons than this with a section of their own go into a menu
+TABS_SHOWN, IN_LINE = 18, 6     # add-ons with a tab, and how many of them side by side; more than that go into a menu
 CINEMETA = "https://v3-cinemeta.strem.io/manifest.json"
 KITSU = "https://anime-kitsu.strem.fun/manifest.json"
 OPENSUBS = "https://opensubtitles-v3.strem.io/manifest.json"
@@ -69,9 +70,13 @@ def tidy_posters(keep=4000):
         pass
 
 
+def has_lists(addon):
+    return any(usable(c) for _, c in addons.catalogs([addon]))
+
+
 def own_section(addon):
-    """Whether the add-on gets a tab: it has lists, and is not one of the two that fill Movies, Series and Anime."""
-    return addon["id"] not in (PRESETS[0][0], PRESETS[1][0]) and any(usable(c) for _, c in addons.catalogs([addon]))
+    """Whether the add-on gets a tab: it has lists or finds sources, and is not one of the two that fill Movies, Series and Anime."""
+    return addon["id"] not in (PRESETS[0][0], PRESETS[1][0]) and (has_lists(addon) or addons.serves(addon, "stream"))
 
 
 def usable(catalog):
@@ -81,12 +86,13 @@ def usable(catalog):
 def purpose(addon):
     """What an add-on brings and where to find it, for its card."""
     out = []
-    if own_section(addon):
+    if own_section(addon) and has_lists(addon):
         out.append(f"Has its own tab above, with {plural(sum(usable(c) for _, c in addons.catalogs([addon])), 'list')}")
     elif addons.catalogs([addon]):
         out.append("Fills " + ("Anime" if addon["id"] == PRESETS[1][0] else "Movies and Series"))
     if addons.serves(addon, "stream"):
-        out.append("Its own titles play from it" if addons.kept_apart(addon) else "Adds sources to the page of each title (no tab)")
+        out.append("Its own titles play from it" if addons.kept_apart(addon) else
+                   "Adds sources to the page of each title" + ("" if has_lists(addon) else ", and has its own tab above"))
     if addons.serves(addon, "subtitles"):
         out.append("Adds subtitles in the player")
     return " · ".join(out) or "Brings nothing the player can use"
@@ -112,12 +118,13 @@ class StreamingPage(QWidget):
         self.waiting = 0                # add-ons that have not answered yet about sources
         self.embedded = {}              # sources that came with a title's own page
         self.ident = ""
+        self.prefer = None              # the add-on whose sources are shown first, once it has answered
 
         self.tabs, self.group = {}, QButtonGroup(self)
         for key, name in SECTIONS:
             self._tab(key, name)
-        self.own_row = QWidget()                # a tab for every add-on with lists of its own
-        self.own_tabs = QHBoxLayout(self.own_row)
+        self.own_row = QWidget()                # a tab for every add-on that can be browsed
+        self.own_tabs = QVBoxLayout(self.own_row)
         self.own_tabs.setContentsMargins(0, 0, 0, 0)
         self.own_tabs.setSpacing(4)
         self.own_row.hide()
@@ -151,7 +158,12 @@ class StreamingPage(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 12, 0)
         lay.setSpacing(10)
-        lay.addWidget(row(*self.tabs.values(), None, self.search, spacing=4))
+        self.saves = button("Downloads", self.ctx.saving.show, icon_name="download")
+        self.saves.setToolTip("Films and episodes that are being saved, and where they are")
+        self.ctx.saving.changed.connect(self._show_saves)
+        self.saves_clock = QTimer(self, interval=1000, timeout=self._show_saves)
+        self.saves_clock.start()
+        lay.addWidget(row(*self.tabs.values(), None, self.saves, self.search, spacing=4))
         lay.addWidget(self.own_row)
         lay.addWidget(self.filters)
         lay.addWidget(self.stack, 1)
@@ -172,12 +184,17 @@ class StreamingPage(QWidget):
         for key in [k for k in self.tabs if k.startswith("addon:")]:
             del self.tabs[key]
         own = [a for a in self.installed if own_section(a)]
-        if own:
-            self.own_tabs.addWidget(label("From add-ons:", muted=True))
-        for a in own:
-            self.own_tabs.addWidget(b := self._tab("addon:" + a["url"], a["name"][:24]))
+        line = [label("From add-ons:", muted=True)] if own else []
+        for n, a in enumerate(own[:TABS_SHOWN]):
+            if n and n % IN_LINE == 0:
+                self.own_tabs.addWidget(row(*line, None, spacing=4))
+                line = []
+            line.append(b := self._tab("addon:" + a["url"], a["name"][:24]))
             b.setToolTip(a["name"])
-            b.setVisible(own.index(a) < TABS_SHOWN)
+        for a in own[TABS_SHOWN:]:              # never shown, but go() looks for them
+            b = self._tab("addon:" + a["url"], a["name"][:24])
+            b.setParent(self.own_row)
+            b.hide()
         if len(own) > TABS_SHOWN:
             def more():
                 m = QMenu(self)
@@ -185,8 +202,8 @@ class StreamingPage(QWidget):
                     m.addAction(a["name"].replace("&", "&&"), lambda key="addon:" + a["url"]: self.go(key))
                 popup(m, rest.mapToGlobal(rest.rect().bottomLeft()))
             rest = button(f"{len(own) - TABS_SHOWN} more…", more, name="tab")
-            self.own_tabs.addWidget(rest)
-        self.own_tabs.addStretch()
+            line.append(rest)
+        self.own_tabs.addWidget(row(*line, None, spacing=4))
         self.own_row.setVisible(bool(own))
         if self.section not in self.tabs:
             self.section = "movie"
@@ -194,6 +211,11 @@ class StreamingPage(QWidget):
     def _own(self):
         """The add-on whose section is open, or None."""
         return next((a for a in self.installed if "addon:" + a["url"] == self.section), None)
+
+    def _finder(self):
+        """The open section's add-on when it only finds sources: the shared lists are shown there. Else None."""
+        own = self._own()
+        return own if own and not has_lists(own) else None
 
     def _message_view(self):
         self.message = QWidget()
@@ -241,10 +263,11 @@ class StreamingPage(QWidget):
         self.provider = QComboBox()
         self.provider.setAccessibleName("Add-on")
         self.provider.activated.connect(lambda _: self._fill_streams())
+        self.seeders = seeders_box(self.ctx.lib, self._fill_streams)
 
         self.episode_box, self.source_box = QWidget(), QWidget()
         for box, widgets in ((self.episode_box, (row(label("Episodes", "section"), None, self.season), self.episodes)),
-                             (self.source_box, (row(label("Sources", "section"), None, self.provider), self.quality_row,
+                             (self.source_box, (row(label("Sources", "section"), None, self.seeders, self.provider), self.quality_row,
                                                self.stream_status, self.streams))):
             lay = QVBoxLayout(box)
             lay.setContentsMargins(0, 0, 0, 0)
@@ -426,6 +449,8 @@ class StreamingPage(QWidget):
         if i and i.data(ROLE) is not None:
             stream, m = self.stream_rows[i.data(ROLE)][1], QMenu(self)
             m.addAction("Play", lambda: self.play_stream(i))
+            if self._plays(stream):
+                m.addAction("Download", lambda: self.download(stream, self._info_of(i.data(ROLE))))
             link = stream.get("url") or stream.get("externalUrl") or (f"magnet:?xt=urn:btih:{stream['infoHash']}" if stream.get("infoHash") else "")
             if link:
                 m.addAction("Copy the link", lambda: QGuiApplication.clipboard().setText(str(link)))
@@ -558,6 +583,8 @@ class StreamingPage(QWidget):
         """The lists of the open section: of one add-on, whatever their type, or of one type from all that belong there."""
         if self.section.startswith("addon:"):
             own = self._own()
+            if self._finder():
+                return addons.lists_for(own, self.installed)
             return addons.catalogs([own]) if own else []
         return [(a, c) for a, c in addons.catalogs(self.installed) if c["type"] == self.section and not addons.kept_apart(a)]
 
@@ -599,6 +626,9 @@ class StreamingPage(QWidget):
             genre = self.genre.currentData()
             jobs = [(*data, {"genre": genre} if genre else {})] if data else []
         if not jobs:
+            if own := self._finder():
+                return self._say(f"{own['name']} finds sources but has no lists of titles. Cinemeta and Anime Kitsu bring lists to browse here.",
+                                 setup=not {PRESETS[0][0], PRESETS[1][0]} <= {a["id"] for a in self.installed})
             if self._own():
                 return self._say("This add-on only has lists for searching. Type a title above and press Enter.")
             name = dict(SECTIONS)[self.section]
@@ -795,6 +825,9 @@ class StreamingPage(QWidget):
         return self.attempt
 
     def _fail(self, text):
+        info = (self.ctx.opening or {}).get("info")
+        if info and info.get("hunting") and self.next_source(info) is not None:
+            return self.try_another(info)
         self.ctx.open_stream({**(self.ctx.opening or {"name": "", "info": None}), "note": "", "error": text})
 
     def cancel(self):
@@ -810,6 +843,7 @@ class StreamingPage(QWidget):
         kind, ident, chosen_id = meta.get("type") or "movie", meta.get("id", ""), ident
         last = self.ctx.lib.get("stream_progress", {}).get(ident, {})
         want = self.ctx.lib.get("stream_quality")
+        finder = (self._finder() or {}).get("name")         # Play in an add-on's own tab takes a source of that add-on
 
         def load():
             found = addons.details(self.installed, kind, ident, meta.get("_addon")) or {}
@@ -823,7 +857,8 @@ class StreamingPage(QWidget):
                 index += 1                              # that one was seen to its end
             video = episodes[index]["id"] if episodes else main
             sources = [(a["name"], x) for a, x in self._sources(kind, video, embedded) if self._plays(x)]
-            chosen = self._choose(sources, want)
+            fit = [x for x in sources if x[0] == finder] or sources
+            chosen = sources.index(fit[self._choose(fit, want)]) if sources else -1
             source = sources[chosen][1] if sources else None
             if not source:
                 return None
@@ -918,10 +953,12 @@ class StreamingPage(QWidget):
         self.streams.hide()
         self.quality_row.hide()
         self.provider.hide()
+        self.seeders.hide()
         self.stream_status.setText("Looking for sources…")
         # every add-on is asked at the same time, and shown as soon as it answers
         self.stream_rows, self.provider_names = [], []
         self.provider.clear()
+        self.prefer = (self._finder() or {}).get("name")
         ask = addons.stream_sources(self.installed, kind, ident)
         self.answers = {-1: self.embedded.get(ident, [])}
         self.waiting = len(ask)
@@ -940,6 +977,8 @@ class StreamingPage(QWidget):
         self.stream_rows = [r for k in sorted(self.answers) for r in self.answers[k]]
         names = list(dict.fromkeys(addon["name"] for addon, _ in self.stream_rows))
         chosen = self.provider.currentData()
+        if self.prefer in names:                            # only once: after that the choice is the user's
+            chosen, self.prefer = self.prefer, None
         self.provider.clear()
         self.provider.addItem("All add-ons", None)
         for name in names:
@@ -949,9 +988,13 @@ class StreamingPage(QWidget):
         self._fill_streams()
 
     def _fill_streams(self):
-        """The sources that pass the two filters. Each line remembers its place in stream_rows."""
+        """The sources that pass the filters. Each line remembers its place in stream_rows."""
         only = self.provider.currentData()
-        rows = [(n, a, s, quality.resolution(s)) for n, (a, s) in enumerate(self.stream_rows) if only in (None, a["name"])]
+        least = self.ctx.lib.get("stream_seeders")
+        self.seeders.setCurrentIndex(max(0, self.seeders.findData(least)))      # it may have been changed beside the player
+        self.seeders.setVisible(any(quality.seeders(s) >= 0 for _, s in self.stream_rows))
+        rows = [(n, a, s, quality.resolution(s)) for n, (a, s) in enumerate(self.stream_rows)
+                if only in (None, a["name"]) and quality.shared(s, least)]
         counts = Counter(r[3] for r in rows)
         want = self.ctx.lib.get("stream_quality")
         want = want if counts.get(want) else "all"
@@ -987,7 +1030,8 @@ class StreamingPage(QWidget):
         elif not self.stream_rows:
             self.stream_status.setText("No sources. Install an add-on that provides them on the Add-ons tab.")
         else:
-            self.stream_status.setText(f"{shown} of {len(self.stream_rows)} shown" if shown < len(self.stream_rows) else f"{shown} found")
+            self.stream_status.setText((f"{shown} of {len(self.stream_rows)} shown" if shown < len(self.stream_rows) else f"{shown} found") +
+                                       "  ·  right-click one to download it")
 
     @staticmethod
     def _direct(stream):
@@ -1025,29 +1069,55 @@ class StreamingPage(QWidget):
             if page := self._page(stream):
                 return webbrowser.open(page)
             return self.ctx.toast("The player cannot open this source")
-        episodes = [self._episode(v) for v in self.videos]
-        index = next((n for n, e in enumerate(episodes) if e["id"] == self.ident), -1)
-        info = {"id": self.meta.get("id", ""), "from_list": self.section == "mylist",
-                "name": str(self.meta.get("name", "Untitled")), "kind": self.meta.get("type") or "movie",
-                "ident": self.ident, "episodes": episodes, "index": index, "subtitles": [], "embedded": self.embedded,
-                "sources": [(a["name"], s) for a, s in self.stream_rows], "source": i}
+        info = self._info_of(i)
         if url := self._direct(stream):
             self.start(info | {"url": url})
         else:
             self.open_torrent(stream, info)
 
+    def _info_of(self, i):
+        """The story of source i of the title whose page is open."""
+        episodes = [self._episode(v) for v in self.videos]
+        index = next((n for n, e in enumerate(episodes) if e["id"] == self.ident), -1)
+        return {"id": self.meta.get("id", ""), "from_list": self.section == "mylist",
+                "name": str(self.meta.get("name", "Untitled")), "kind": self.meta.get("type") or "movie",
+                "ident": self.ident, "episodes": episodes, "index": index, "subtitles": [], "embedded": self.embedded,
+                "sources": [(a["name"], s) for a, s in self.stream_rows], "source": i}
+
+    def download(self, stream, info):
+        """Save it as a file, whatever is played meanwhile."""
+        if url := self._direct(stream):
+            work = downloads.from_url(url, addons.headers_of(stream), (stream.get("behaviorHints") or {}).get("filename") or "")
+        else:
+            def work(d):
+                self._backend().save(stream, lambda videos: self._file_of(stream, info, videos), d.open, d.tell, d.stop.is_set)
+        return self.ctx.saving.add(self.ctx.track_name(info), work)
+
+    def download_playing(self):
+        """The source that plays, or that is being opened."""
+        if info := (self.ctx.opening or {}).get("info") or self.ctx.streamed():
+            sources, n = info.get("sources") or [], info.get("source", -1)
+            self.download(sources[n][1] if 0 <= n < len(sources) else {"url": info["url"]}, info)
+
+    def _show_saves(self):
+        self.saves.setText(summary(self.ctx.saving.list))
+
+    def _backend(self):
+        """The torrent engine, made when it is first needed. Any thread."""
+        with self.making:
+            if self.torrent_backend is None and not self.closed:
+                from ..torrent import TorrentBackend
+                self.torrent_backend = TorrentBackend(limit_gb=self.ctx.lib.get("torrent_cache_gb"))
+        return self.torrent_backend
+
     def open_torrent(self, stream, info):
         info = {k: v for k, v in info.items() if k not in ("url", "torrent", "torrent_file")}
+        patience = 25 if info.get("hunting") and self.next_source(info) is not None else 90
         episode = info["episodes"][info["index"]]["label"] if info.get("index", -1) >= 0 else ""
         token = self._begin("  ·  ".join(x for x in (info["name"], episode) if x), "Finding people who share this…", info)
 
         def work():
-            if self.torrent_backend is None:
-                with self.making:
-                    if self.torrent_backend is None and not self.closed:
-                        from ..torrent import TorrentBackend
-                        self.torrent_backend = TorrentBackend(limit_gb=self.ctx.lib.get("torrent_cache_gb"))
-            return self.torrent_backend.prepare(stream, dropped=lambda: self.closed or token != self.attempt)
+            return self._backend().prepare(stream, timeout=patience, dropped=lambda: self.closed or token != self.attempt)
 
         self.submit(work, lambda offer, error: self._torrent_ready(token, stream, info, offer, error), self.torrent_pool)
 
@@ -1097,22 +1167,31 @@ class StreamingPage(QWidget):
         rate = f["rate"] / 1e6
         return f"{plural(f['peers'], 'peer')}  ·  {rate:.1f} MB/s" if f["done"] < 1 else "loaded completely"
 
+    def arriving(self):
+        """Does the torrent in use send at least something?"""
+        return bool(self.torrent_backend and self.torrent_backend.facts.get("rate", 0) > 50_000)
+
     def kick(self):
         if (backend := self.torrent_backend) and not self.closed:
             self.submit(backend.kick, lambda *_: None, self.torrent_pool)
 
     def play_again(self, info):
         """The same source once more, from where it stopped."""
+        info = {k: v for k, v in info.items() if k != "hunting"}
         self.switch_source(info, info["source"]) if info.get("sources") else self.start(info)
 
     def next_source(self, info):
-        """The number of the best source not tried yet: the same picture size first, then smaller ones, then the rest."""
+        """The number of the best source not tried yet: the wanted picture size first (without a wish, the same one), then
+        smaller ones, then the rest. The torrent that just failed is not taken again under another name."""
+        sources, least, want = info.get("sources") or [], self.ctx.lib.get("stream_seeders"), self.ctx.lib.get("stream_quality")
         tried = info.get("tried", set()) | {info.get("source")}
-        left = [n for n, (_, s) in enumerate(info.get("sources") or []) if n not in tried and self._plays(s)]
+        known = {quality.same(sources[n][1]) for n in tried if n is not None and 0 <= n < len(sources)}
+        left = [n for n, (_, s) in enumerate(sources)
+                if n not in tried and self._plays(s) and quality.shared(s, least) and quality.same(s) not in known]
         if not left:
             return None
         order = quality.ORDER
-        here = order.index(quality.resolution(info["sources"][info["source"]][1]))
+        here = order.index(want if want in order else quality.resolution(sources[info["source"]][1]))
 
         def rank(n):
             s = info["sources"][n][1]
@@ -1121,10 +1200,22 @@ class StreamingPage(QWidget):
         return min(left, key=rank)
 
     def try_another(self, info):
+        """One click is enough: while "hunting", a source that does not start is followed by the next one by itself."""
         n = self.next_source(info)
         if n is None:
-            return self._fail("There is no other source to try.")
-        self.switch_source(info | {"tried": info.get("tried", set()) | {info.get("source")}}, n)
+            return self._fail("There is no other source to try" + (" with that many seeders." if self.ctx.lib.get("stream_seeders") else "."))
+        self.switch_source(info | {"hunting": True, "tried": info.get("tried", set()) | {info.get("source")}}, n)
+
+    def source_text(self, info):
+        """"Source 3 of 14 · 1080p · 👤 12": shows that a click on Try another source did something."""
+        sources, n = info.get("sources") or [], info.get("source", -1)
+        if not 0 <= n < len(sources):
+            return ""
+        tried, least, stream = info.get("tried", set()) | {n}, self.ctx.lib.get("stream_seeders"), sources[n][1]
+        every = {quality.same(s) for i, (_, s) in enumerate(sources) if i in tried or self._plays(s) and quality.shared(s, least)}
+        seeds = quality.seeders(stream)
+        return "  ·  ".join(x for x in (f"Source {len(tried)} of {max(len(every), len(tried))}", quality.resolution(stream).replace("Other", ""),
+                                        f"👤 {seeds}" if seeds >= 0 else "") if x)
 
     @classmethod
     def _episode(cls, v):
@@ -1162,7 +1253,7 @@ class StreamingPage(QWidget):
             sources = [(a["name"], x) for a, x in rows or [] if self._plays(x)]
             if not sources:
                 return self._fail("That episode has no source the player can open.")
-            next_info = {k: v for k, v in info.items() if k not in ("next", "tried")} | {"ident": ident, "index": index, "sources": sources}
+            next_info = {k: v for k, v in info.items() if k not in ("next", "tried", "hunting")} | {"ident": ident, "index": index, "sources": sources}
             self.switch_source(next_info, self._choose(sources, self.ctx.lib.get("stream_quality")))
 
         self.ctx.note_progress()
@@ -1175,7 +1266,8 @@ class StreamingPage(QWidget):
         """Which of the (add-on, stream) sources plays without asking: the wanted size, a direct link before a torrent."""
         if not sources:
             return -1
-        fit = quality.preferred(sources, want)
+        least = self.ctx.lib.get("stream_seeders")
+        fit = quality.preferred([r for r in sources if quality.shared(r[1], least)] or sources, want)
         best = next((r for r in fit if self._direct(r[1])), fit[0])
         return sources.index(best)
 

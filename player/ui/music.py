@@ -71,7 +71,7 @@ class MusicPage(QWidget):
                                 lambda a: Card(a[0] or "Unknown artist", f"{plural(a[2], 'album')} · {plural(a[1], 'song')}",
                                                self._face(a[0]), "artist"), 150, round_=True)
         self.files = {}                 # artist -> one of their songs, whose cover stands in for a missing picture
-        ctx.covers.ready.connect(lambda _: self._repaint())
+        ctx.covers.ready.connect(self._repaint)        # not a lambda: that would outlive the page
         ctx.people.ready.connect(self._met)
         self.face = Face(116)
         self.who, self.bio = label(name="section"), label(muted=True, wrap=True)
@@ -170,7 +170,7 @@ class MusicPage(QWidget):
     def _face(self, artist):
         return self.ctx.people.picture(artist) or (self.ctx.covers.get(self.files[artist]) if artist in self.files else None)
 
-    def _repaint(self):
+    def _repaint(self, _path=None):
         for g in (self.grid, self.faces):
             if g.isVisible():
                 g.viewport().update()

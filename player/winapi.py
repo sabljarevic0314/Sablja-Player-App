@@ -80,20 +80,25 @@ class Single(QObject):
         return self.server.listen(self.name)
 
     def _new(self):
+        # No function here may hold on to the socket: the two would keep each other alive after the server has deleted it,
+        # and the garbage collector crashes on such a pair.
         s = self.server.nextPendingConnection()
-
-        def read():
-            if s.canReadLine():
-                try:
-                    paths = [str(p) for p in json.loads(bytes(s.readLine()).decode())]
-                except (ValueError, TypeError):
-                    paths = []
-                s.write(b"ok\n")
-                s.flush()
-                self.on_files(paths)
-        s.readyRead.connect(read)
+        s.readyRead.connect(self._ready)
         s.disconnected.connect(s.deleteLater)
-        read()
+        self._read(s)
+
+    def _ready(self):
+        self._read(self.sender())
+
+    def _read(self, s):
+        if s and s.canReadLine():
+            try:
+                paths = [str(p) for p in json.loads(bytes(s.readLine()).decode())]
+            except (ValueError, TypeError):
+                paths = []
+            s.write(b"ok\n")
+            s.flush()
+            self.on_files(paths)
 
 
 # ---- "Open with"

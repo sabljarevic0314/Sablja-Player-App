@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QByteArray, QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QIcon
-from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QButtonGroup, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
                                QListView, QMainWindow, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from .. import media, winapi
@@ -23,6 +23,7 @@ from .mini import MiniPlayer
 from .music import MusicPage
 from .people import People
 from .playing import Bar, PlayingPage, Rail
+from .saving import Saving
 from .settings import SettingsPage
 from .shortcuts import Shortcuts
 from .streaming import StreamingPage
@@ -65,6 +66,7 @@ class Window(QMainWindow):
         self.opening = None              # a stream on its way: name, note, info, error
         self.mini = None
         self.waves = Waves(self)
+        self.saving = Saving(self)
 
         self.root = QWidget()
         self.setCentralWidget(self.root)
@@ -218,7 +220,10 @@ class Window(QMainWindow):
         if not self.isFullScreen():
             bar = here or (shown is self.pages["music"] and kind == "music")
             self.bar.setVisible(bar)
-            self.rail.setVisible(self.control.active and not bar)
+            card = self.control.active and not bar
+            self.rail.fit(self.height())
+            self.rail.setVisible(card)
+            self.nav.setFixedWidth(Rail.WIDTH if card else 96)
 
     def add_to_queue(self, paths, name=None):
         paths = list(paths)
@@ -235,7 +240,10 @@ class Window(QMainWindow):
         """Icons are drawn in the theme's colours, so the pages are made again. A playing video keeps its window."""
         shown = self.stack.currentWidget()
         here = next((k for k, p in self.pages.items() if p is shown), "settings")
-        theme.apply(QApplication.instance(), self.lib.get("theme"))
+        # A new look brings thousands of events, and this window need not see each of them
+        app = QApplication.instance()
+        app.removeEventFilter(self)
+        theme.apply(app, self.lib.get("theme"))
         for key, _, icon_name in PAGES:
             self.nav_buttons[key].setIcon(theme.icon(icon_name, 22, theme.P["muted"], theme.P["accent"]))
         old = {k: self.pages[k] for k in ("music", "videos", "settings")}     # queue and playlists go with music
@@ -249,6 +257,7 @@ class Window(QMainWindow):
         self.pages["playing"].fill_sections()
         for w in (self.nav, self.rail):
             retheme(w)
+        self.rail.refresh()
         self.top.refresh()
         self._frame()
         for k in ("streaming", "playing"):              # these keep their state: only their icons are drawn again
@@ -259,6 +268,7 @@ class Window(QMainWindow):
             w.hide()
             w.setParent(None)
             w.deleteLater()
+        app.installEventFilter(self)
 
     def toast(self, text):
         self.note.setText(text)
@@ -318,6 +328,9 @@ class Window(QMainWindow):
         return False
 
     def _gave_up(self, text):
+        s, page = self.last_stream, self.pages["streaming"]
+        if s and s.get("hunting") and page.next_source(s) is not None:
+            return page.try_another(s)
         self.open_stream({"name": self.track_name(self.last_stream), "note": "", "info": self.last_stream, "error": text})
 
     @staticmethod
@@ -351,6 +364,8 @@ class Window(QMainWindow):
                 self.engine.osd("", 1)                  # it moves again: the note goes from the picture
                 self.bar.refresh()
             self.stalled = 0
+            if self.stream:
+                self.stream.pop("hunting", None)        # it plays: from here on the source is changed only by the user
             return
         if self.opening is None and not c.paused:
             self.stalled += 1
@@ -358,6 +373,9 @@ class Window(QMainWindow):
             slow = "\nThis source is slow. Another one is under Sources." if self.stalled > 20 else ""
             if c.video:
                 self.engine.osd("  ·  ".join(x for x in (text, facts) if x) + slow, 1400)
+            page, s = self.pages["streaming"], self.stream
+            if self.stalled > 25 and s and s.get("hunting") and not c.tracks and not page.arriving() and page.next_source(s) is not None:
+                return page.try_another(s)
             if self.stalled % 10 == 5 and facts:
                 self.pages["streaming"].kick()
         self.bar.refresh()
@@ -544,6 +562,11 @@ class Window(QMainWindow):
         if changed or self.pages["videos"].lost():
             self.pages["videos"].refresh()
 
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if hasattr(self, "rail"):
+            self.rail.fit(self.height())
+
     def changeEvent(self, e):
         super().changeEvent(e)
         if e.type() == QEvent.Type.WindowStateChange and hasattr(self, "top"):
@@ -553,7 +576,7 @@ class Window(QMainWindow):
             self.check_videos()
 
     def _scan_status(self, text):
-        self.pages["settings"].status.setText(text)
+        self.pages["settings"].say(text)
         m = self.pages["music"]
         if self.scanning and not self.lib.count()[0]:
             m.hint.setText(text)
@@ -711,7 +734,7 @@ class Window(QMainWindow):
         Effects(self, self).open_at(self.bar.effects if self.bar.isVisible() else self.top.keys)
 
     def other_source(self):
-        if s := self.streamed() or (self.opening or {}).get("info"):
+        if s := (self.opening or {}).get("info") or self.streamed():
             self.pages["streaming"].try_another(s)
 
     # ---- full screen
@@ -785,6 +808,10 @@ class Window(QMainWindow):
 
     # ---- leaving
     def closeEvent(self, e):
+        if (n := len(self.saving.list.active)) and QMessageBox.question(
+                self, "Downloads are running", f"{plural(n, 'download')} will be stopped and the unfinished part deleted. Close anyway?") \
+                != QMessageBox.StandardButton.Yes:
+            return e.ignore()
         self.closed = True
         if self.isFullScreen():
             self.toggle_full()
@@ -805,6 +832,7 @@ class Window(QMainWindow):
         if self.scanner:
             self.scanner.join(10)
         self.engine.close()
+        self.saving.list.close()
         self.pages["streaming"].close()
         self.people.close()
         self.covers.close()

@@ -2,6 +2,7 @@
 
 import os
 import time
+from collections import Counter
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QPainter
@@ -12,7 +13,7 @@ from .. import addons, quality
 from ..config import DATA
 from ..control import FAMILIAR, LANGUAGES, language, track_name
 from ..media import SUBS, clock
-from .core import Elided, Slider, button, label, popup, row, set_icon, tab, tool
+from .core import Elided, Slider, button, label, popup, row, seeders_box, set_icon, tab, tool
 from .theme import P, icon
 from .tiles import draw_picture
 from .tracks import describe
@@ -91,10 +92,11 @@ class Loading(QWidget):
 
     def __init__(self, ctx):
         super().__init__()
-        self.ctx, self.since = ctx, time.monotonic()
+        self.ctx, self.since, self.source = ctx, time.monotonic(), None
         self.name = label(name="title", wrap=True)
         self.what, self.facts, self.hint = label(name="section", wrap=True), label(muted=True), label(muted=True, wrap=True)
-        for w in (self.name, self.what, self.facts, self.hint):
+        self.which = label(muted=True)
+        for w in (self.name, self.which, self.what, self.facts, self.hint):
             w.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.line = QProgressBar(textVisible=False, objectName="loading")
         self.line.setFixedSize(360, 6)
@@ -105,7 +107,7 @@ class Loading(QWidget):
         lay.setContentsMargins(40, 24, 40, 24)
         lay.setSpacing(12)
         lay.addStretch()
-        for w in (self.name, self.what, row(None, self.line, None), self.facts, self.hint, row(None, self.another, self.again, self.back, None)):
+        for w in (self.name, self.which, self.what, row(None, self.line, None), self.facts, self.hint, row(None, self.another, self.again, self.back, None)):
             lay.addWidget(w)
         lay.addStretch()
         self.clock = QTimer(self, interval=400, timeout=self.refresh)
@@ -125,7 +127,11 @@ class Loading(QWidget):
     def refresh(self):
         ctx, c = self.ctx, self.ctx.control
         o, s = ctx.opening, self.info()
+        source = (s.get("ident"), s.get("source")) if s else None
+        if source != self.source:                                   # each source gets its own time to start
+            self.source, self.since = source, time.monotonic()
         failed, waited = bool(o and o["error"]), time.monotonic() - self.since
+        self.which.setText(ctx.pages["streaming"].source_text(s) if s else "")
         self.name.setText(o["name"] if o else ctx.track_name(s))
         self.what.setText(ctx.loading_text() or "Starting…")
         self.line.setVisible(not failed)
@@ -135,7 +141,7 @@ class Loading(QWidget):
         more = bool(s and ctx.pages["streaming"].next_source(s) is not None)
         self.hint.setText("" if failed or waited < 12 else "This source is slow to start. Another one with more peers may be faster." if more
                           else "This source is slow to start.")
-        self.another.setVisible(more and (failed or waited >= 12))
+        self.another.setVisible(more and (failed or waited >= 12 or bool(s.get("tried"))))
         self.again.setVisible(failed and bool(s))
 
 
@@ -187,10 +193,12 @@ class PlayingPage(QWidget):
         self.subtitles = button("Subtitles", self._subtitles, icon_name="tracks")
         self.audio = button("Audio", self._audio, icon_name="volume")
         self.audio.setToolTip("Language and sound track (A: the next one)")
+        self.save = button("Download", lambda: ctx.pages["streaming"].download_playing(), icon_name="download")
+        self.save.setToolTip("Save this film or episode as a file on your PC")
         self.toggle_side = button("Up next", self.toggle_list, icon_name="queue")
         self.maximize = button("Full screen", ctx.toggle_full, icon_name="full", primary=True)
         self.maximize.setToolTip("F, or double click the picture")
-        self.strip = row(self.browse, self.heading, self.episodes, self.effects, self.audio, self.subtitles, self.toggle_side, self.maximize, spacing=8)
+        self.strip = row(self.browse, self.heading, self.episodes, self.effects, self.audio, self.subtitles, self.save, self.toggle_side, self.maximize, spacing=8)
         self.strip.layout().setStretch(1, 1)
         self.strip.layout().setContentsMargins(16, 6, 16, 8)
         self.sections = QWidget()               # the tabs of Videos, in their usual place
@@ -220,6 +228,15 @@ class PlayingPage(QWidget):
         lay.setContentsMargins(12, 12, 8, 8)
         lay.addWidget(self.side_title)
         lay.addWidget(self.side_note)
+        self.side_size = QComboBox()
+        self.side_size.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.side_size.setAccessibleName("Picture size")
+        self.side_size.activated.connect(lambda _: (ctx.lib.set("stream_quality", self.side_size.currentData()), self._fill_side()))
+        self.side_seeders = seeders_box(ctx.lib, self._fill_side)
+        for box in (self.side_size, self.side_seeders):
+            box.setStyleSheet("min-width: 70px;")           # both fit beside each other
+        self.side_filters = row(self.side_size, self.side_seeders, spacing=6)
+        lay.addWidget(self.side_filters)
         lay.addWidget(self.side_list, 1)
 
         body = QHBoxLayout()
@@ -282,10 +299,11 @@ class PlayingPage(QWidget):
         """(title, note, what the lines are, [(text, value)], the current value) for the kind that plays."""
         c, s = self.ctx.control, self.ctx.streamed()
         if s:
-            sources = s.get("sources") or []
-            lines = []
-            for n, (name, stream) in enumerate(sources):
+            lines, want = [], self._side_sizes(s)
+            for n, (name, stream) in enumerate(s.get("sources") or []):
                 size = quality.resolution(stream)
+                if n != s.get("source") and (want not in ("all", size) or not quality.shared(stream, self.ctx.lib.get("stream_seeders"))):
+                    continue                                    # the one that plays is always there
                 about = str(stream.get("title") or stream.get("description") or "").strip()
                 about = about.splitlines()[0][:60] if about else ""
                 seeds = quality.seeders(stream)
@@ -317,18 +335,33 @@ class PlayingPage(QWidget):
         return ("Playlist" if self.kind == "video" else "Up next"), "", "queue", \
             [(name, x.uid) for name, x in zip(names, near)], now.uid if now else None
 
+    def _side_sizes(self, s):
+        """Fill the choice of picture sizes for this title. Returns the one in use: the wanted one if there is any of it."""
+        lib = self.ctx.lib
+        least, want = lib.get("stream_seeders"), lib.get("stream_quality")
+        found = Counter(quality.resolution(x) for _, x in s.get("sources") or [] if quality.shared(x, least))
+        self.side_size.clear()
+        self.side_size.addItem("All sizes", "all")
+        for size in quality.ORDER:
+            if found[size]:
+                self.side_size.addItem(f"{size} ({found[size]})", size)
+        self.side_size.setCurrentIndex(max(0, self.side_size.findData(want)))
+        self.side_seeders.setCurrentIndex(max(0, self.side_seeders.findData(least)))
+        return self.side_size.currentData()
+
     def _fill_side(self):
         s, c = self.ctx.streamed(), self.ctx.control
         if self.ctx.opening and not s:                      # nothing to list yet
             self.side.hide()
             return self.toggle_side.hide()
-        key = (self.kind, s["url"] if s else (tuple(x.uid for x in c.queue.items), c.queue.current.uid if c.queue.current else None))
+        key = (self.kind, (s["url"], self.ctx.lib.get("stream_quality"), self.ctx.lib.get("stream_seeders")) if s else (tuple(x.uid for x in c.queue.items), c.queue.current.uid if c.queue.current else None))
         if key != self.listed:          # refresh comes with every change of the player: the list is made only when it differs
             self.listed = key
             title, note, what, rows, current = self._side_rows()
             self.side_title.setText(title)
             self.side_note.setText(note)
             self.side_note.setVisible(bool(note))
+            self.side_filters.setVisible(bool(s))
             self.side_list.clear()
             for text, value in rows:
                 item = QListWidgetItem(text)
@@ -351,7 +384,7 @@ class PlayingPage(QWidget):
         s = self.ctx.streamed()
         if s and value != s.get("source"):
             self.ctx.note_progress()            # the other source starts where this one is
-            self.ctx.pages["streaming"].switch_source(s, value)
+            self.ctx.pages["streaming"].switch_source({k: v for k, v in s.items() if k not in ("hunting", "tried")}, value)
 
     def refresh(self):
         c = self.ctx.control
@@ -370,6 +403,7 @@ class PlayingPage(QWidget):
             self.episodes.setCurrentIndex(index)
         self.episodes.setVisible(bool(found))
         self.subtitles.setVisible(c.video)
+        self.save.setVisible(bool(self.ctx.streamed()))
         self.audio.setVisible(c.video)
         now = next((t for t in c.tracks_of("audio") if t["id"] == c.aid), None)
         self.audio.setText(f" Audio: {language(now['lang'])}" if now and now.get("lang") else " Audio")
@@ -575,29 +609,40 @@ class Bar(QWidget):
 
 
 class Rail(QWidget):
-    """What plays while another section is open: a small card at the foot of the rail. A click leads to its player."""
+    """What plays while another section is open: a card at the foot of the rail, which is wider then. A click leads to its player."""
+    WIDTH = 184
 
     def __init__(self, ctx):
         super().__init__(objectName="rail")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.ctx, c = ctx, ctx.control
-        self.art = Art(ctx.covers, 58)
-        self.title = Elided()
-        self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        for w in (self.art, self.title):
+        self.art = Art(ctx.covers, 148)
+        self.title, self.line = Elided(), Elided(muted=True)
+        for w in (self.art, self.title, self.line):
             w.setCursor(Qt.CursorShape.PointingHandCursor)
             w.mouseReleaseEvent = lambda _: ctx.go("playing")
-        self.play = tool("play", "Play / pause (Space)", c.toggle, 15)
+        self.play = tool("play", "Play / pause (Space)", c.toggle, 24)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(5, 7, 5, 5)
-        lay.setSpacing(3)
+        lay.setContentsMargins(9, 9, 9, 7)
+        lay.setSpacing(4)
         lay.addWidget(self.art, 0, Qt.AlignmentFlag.AlignHCenter)
         lay.addWidget(self.title)
-        lay.addWidget(row(None, self.play, tool("next", "Next (Ctrl+Right)", lambda: ctx.step(1), 15), tool("stop", "Stop", c.stop, 13), None, spacing=0))
+        lay.addWidget(self.line)
+        lay.addWidget(row(None, tool("prev", "Previous (Ctrl+Left)", lambda: ctx.step(-1), 18), self.play,
+                          tool("next", "Next (Ctrl+Right)", lambda: ctx.step(1), 18), tool("stop", "Stop", c.stop, 16), None, spacing=2))
+
+    def fit(self, height):
+        """A low window has no room for a large picture beside the sections."""
+        side = 148 if height >= 660 else 84
+        if self.art.width() != side:
+            self.art.setFixedSize(side, side)
 
     def refresh(self):
         c, t = self.ctx.control, self.ctx.current()
-        self.title.put(t.title if t else "")
+        title, line = describe(t) if t else ("", "")
+        self.title.put(title)
+        self.line.put(line)
+        self.line.setVisible(bool(line))
         self.art.put(t.path if t and not c.video else None, "video" if c.video else "song")
         set_icon(self.play, "play" if c.paused else "pause", P["accent"])
 

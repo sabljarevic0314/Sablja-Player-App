@@ -370,3 +370,27 @@ def test_slider_survives_repeat_one(win, clip, small):
     assert wait(lambda: abs(c.time / c.duration - 0.5) < 0.1)
     if small:
         win.mini.close()
+
+
+def test_theme_from_its_own_box_and_the_card_of_what_plays(win, clip):
+    """The box that changes the theme is on a page that is made anew; the pages keep their places, the keys go on working."""
+    from PySide6.QtWidgets import QComboBox
+    c = win.control
+    c.queue.repeat = "one"
+    win.open_paths([clip("tone.mp3")], add=False)
+    assert wait(lambda: c.active and c.duration)
+    win.go("settings")
+    assert win.rail.isVisible() and win.nav.width() == win.rail.WIDTH and win.rail.art.width() > 100
+    order = [type(win.stack.widget(i)).__name__ for i in range(win.stack.count())]
+    for name in ("White", "Black"):
+        old = win.pages["settings"]
+        box = next(b for b in old.findChildren(QComboBox) if b.accessibleName() == "Theme")
+        box.setCurrentIndex(box.findData(name))
+        box.activated.emit(box.currentIndex())
+        assert wait(lambda: win.pages["settings"] is not old)
+        assert win.lib.get("theme") == name and win.stack.currentWidget() is win.pages["settings"]
+        assert [type(win.stack.widget(i)).__name__ for i in range(win.stack.count())] == order
+    press(win, K.Key_Space)
+    assert wait(lambda: c.paused)
+    win.go("music")
+    assert not win.rail.isVisible() and win.nav.width() == 96

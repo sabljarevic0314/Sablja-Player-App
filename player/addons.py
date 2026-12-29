@@ -162,6 +162,20 @@ def catalogs(addons):
     return out
 
 
+def lists_for(addon, installed):
+    """The other add-ons' lists of titles this one can find sources for: what to browse in an add-on without lists."""
+    def prefixes(a, name):
+        full = next((r for r in a.get("resources", []) if isinstance(r, dict) and r.get("name") == name), {})
+        return [str(p) for p in full.get("idPrefixes") or a.get("prefixes") or []]
+
+    mine, out = prefixes(addon, "stream"), []
+    for a, c in catalogs([a for a in installed if a is not addon and not kept_apart(a)]):
+        theirs = prefixes(a, "meta")
+        if serves(addon, "stream", c["type"]) and (not mine or not theirs or any(x.startswith(y) or y.startswith(x) for x in mine for y in theirs)):
+            out.append((a, c))
+    return out
+
+
 def details(addons, kind, ident, origin=None):
     """The title's page. The add-on it was found in is asked first."""
     for addon in sorted(addons, key=lambda a: a["url"] != origin):

@@ -3,6 +3,7 @@
 import re
 
 ORDER = ("4K", "1080p", "720p", "SD", "Other")
+SEEDERS = (0, 2, 5, 10, 25, 50, 100)        # the choices for "at least so many"
 _LINES = re.compile(r"(?<![a-z0-9])(2160|1440|1080|720|576|480|360)[pi](?![a-z0-9])", re.I)
 _WORDS = (("4K", re.compile(r"(?<![a-z0-9])(4k|uhd)(?![a-z0-9])", re.I)), ("1080p", re.compile(r"(?<![a-z0-9])(fhd|full ?hd)(?![a-z0-9])", re.I)))
 _SEEDERS = re.compile(r"(?:👤|\bseed(?:er)?s?\s*:)\s*(\d+)", re.I)
@@ -23,6 +24,16 @@ def seeders(stream):
     text = " ".join(str(stream.get(k) or "") for k in ("title", "description"))
     m = _SEEDERS.search(text)
     return int(m.group(1)) if m else -1
+
+
+def shared(stream, least):
+    """Do enough people share it? A source that does not tell, such as a direct link, always passes."""
+    return not 0 <= seeders(stream) < least
+
+
+def same(stream):
+    """What two entries have in common when they lead to the same thing: add-ons list one torrent many times."""
+    return str(stream.get("infoHash") or stream.get("url") or stream.get("externalUrl") or "").casefold()
 
 
 def preferred(rows, want):

@@ -179,3 +179,48 @@ def test_lists_go_on_and_addons_get_their_section(app, tmp_path, server):
         assert any(b.text() == "Open" for b in page.addon_scroll.findChildren(QPushButton))
     finally:
         win.close()
+
+
+def test_an_addon_that_only_finds_sources_has_its_tab(app, tmp_path, server):
+    from player.ui import theme
+    from player.ui.window import Window
+    web = tmp_path / "web"
+    urls = [server + "/manifest.json"]
+    for n in range(8):
+        (web / f"f{n}/stream/series").mkdir(parents=True)
+        (web / f"f{n}/manifest.json").write_text(json.dumps({"id": f"f{n}", "name": f"Finder {n}", "types": ["series"], "resources": ["stream"]}))
+        (web / f"f{n}/stream/series/e1.json").write_text(json.dumps({"streams": [{"url": f"{server}/two.mkv?{n}"}]}))
+        urls.append(f"{server}/f{n}/manifest.json")
+    (web / "subs").mkdir()
+    (web / "subs/manifest.json").write_text(json.dumps({"id": "subs", "name": "Subs", "resources": ["subtitles"]}))
+    lib = Library(tmp_path / "f.db")
+    lib.set("folders", [])
+    lib.set("media_keys", False)
+    lib.set("addon_urls", urls[:-1] + [server + "/subs/manifest.json"])
+    theme.apply(app, "Black")
+    win = Window(lib, vo="null", ao="null", gpu_context="auto")
+    try:
+        win.show()
+        page = win.pages["streaming"]
+        win.go("streaming")
+        assert wait(lambda: page.loaded, 10)
+        page.go("addons")
+        page.install(urls[-1])                                          # a new one is there at once, beside the others
+        key = "addon:" + urls[-1]
+        assert wait(lambda: key in page.tabs, 10)
+        assert wait(lambda: all(page.tabs["addon:" + u].isVisible() for u in urls), 2) and not any("subs" in k for k in page.tabs)
+        page.tabs[key].click()
+        assert wait(lambda: [m["name"] for m in page.posters.rows] == ["Show"], 10)
+        page.open(page.posters.rows[0])
+        assert wait(lambda: page.videos, 10)
+        page.find_streams("e1")
+        assert wait(lambda: not page.waiting, 10)
+        assert page.provider.currentText() == "Finder 7" and page.streams.count() == 1
+        page.provider.setCurrentIndex(0)                                # and the others are one click away
+        page._fill_streams()
+        assert page.streams.count() == 10
+        page.go_back()
+        page.play_entry(page.posters.rows[0])
+        assert wait(lambda: win.control.path == server + "/two.mkv?7", 10)
+    finally:
+        win.close()
