@@ -131,7 +131,7 @@ class MusicPage(QWidget):
         return self.extra[self.section].list if self.section else self.stack.currentWidget()
 
     def count_queue(self):
-        n = len(self.ctx.control.queue.items)
+        n = len(self.ctx.control.songs.items)
         self.tabs["queue"].setText(f" Queue ({n:,})" if n else " Queue")
 
     def _mark(self):

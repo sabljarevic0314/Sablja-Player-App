@@ -1,7 +1,6 @@
 """What plays now: the picture of a video, or a song's cover. And the player bar."""
 
 import os
-import time
 from collections import Counter
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
@@ -92,7 +91,7 @@ class Loading(QWidget):
 
     def __init__(self, ctx):
         super().__init__()
-        self.ctx, self.since, self.source = ctx, time.monotonic(), None
+        self.ctx = ctx
         self.name = label(name="title", wrap=True)
         self.what, self.facts, self.hint = label(name="section", wrap=True), label(muted=True), label(muted=True, wrap=True)
         self.which = label(muted=True)
@@ -114,7 +113,7 @@ class Loading(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
-        self.since = time.monotonic()
+        self.ctx.pages["streaming"].best = None
         self.clock.start()
 
     def hideEvent(self, e):
@@ -127,10 +126,7 @@ class Loading(QWidget):
     def refresh(self):
         ctx, c = self.ctx, self.ctx.control
         o, s = ctx.opening, self.info()
-        source = (s.get("ident"), s.get("source")) if s else None
-        if source != self.source:                                   # each source gets its own time to start
-            self.source, self.since = source, time.monotonic()
-        failed, waited = bool(o and o["error"]), time.monotonic() - self.since
+        failed, slow = bool(o and o["error"]), ctx.pages["streaming"].struggling()
         self.which.setText(ctx.pages["streaming"].source_text(s) if s else "")
         self.name.setText(o["name"] if o else ctx.track_name(s))
         self.what.setText(ctx.loading_text() or "Starting…")
@@ -139,9 +135,9 @@ class Loading(QWidget):
         self.line.setValue(c.buffering or 0)
         self.facts.setText("" if failed else ctx.pages["streaming"].torrent_facts() if s and (o or s.get("torrent")) else "")
         more = bool(s and ctx.pages["streaming"].next_source(s) is not None)
-        self.hint.setText("" if failed or waited < 12 else "This source is slow to start. Another one with more peers may be faster." if more
+        self.hint.setText("" if failed or not slow else "This source is slow to start. Another one with more peers may be faster." if more
                           else "This source is slow to start.")
-        self.another.setVisible(more and (failed or waited >= 12 or bool(s.get("tried"))))
+        self.another.setVisible(more and (failed or slow or bool(s.get("tried"))))
         self.again.setVisible(failed and bool(s))
 
 

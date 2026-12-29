@@ -127,3 +127,24 @@ def test_a_click_beside_a_running_stream_and_hunting_ends_when_it_plays(win):  #
     assert "hunting" not in win.stream
     win.stream = None
     assert page.source_text(film([])) == ""
+
+
+def test_a_source_that_gets_better_is_left_in_peace(win, monkeypatch):  # noqa: F811
+    from player.ui import streaming
+    page, now = win.pages["streaming"], [1000.0]
+    page.torrent_backend = backend = Backend("")
+    info = film([torrent("4K", 9, "a"), torrent("4K", 8, "b")])
+    win.open_stream({"name": "Film", "note": "Finding people…", "info": info, "error": ""})
+    loading = win.pages["playing"].loading
+    page.best = None
+    with monkeypatch.context() as m:
+        m.setattr(streaming.time, "monotonic", lambda: now[0])
+        for step in range(8):                                       # 80 seconds: more people, then more speed
+            backend.facts = {"peers": step, "rate": 0, "done": 0} if step < 4 else {"peers": 3, "rate": step * 100_000, "done": 0}
+            loading.refresh()
+            assert not loading.hint.text() and not loading.another.isVisibleTo(loading), step
+            now[0] += 10
+        now[0] += 20                                                # and then nothing gets better any more
+        loading.refresh()
+        assert "slow" in loading.hint.text() and loading.another.isVisibleTo(loading)
+    win.close_opening()

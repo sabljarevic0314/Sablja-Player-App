@@ -141,7 +141,7 @@ class MiniPlayer(QWidget):
             return
         c, lib = self.c, self.ctx.lib
         if self.pid is None:
-            items = c.queue.items
+            items = c.songs.items
             tracks, view = lib.tracks(i.path for i in items), self.queue
             view.show_rows(tracks, [i.uid for i in items], keep=True)
         else:
@@ -152,7 +152,7 @@ class MiniPlayer(QWidget):
         self.follow()
 
     def follow(self):
-        q = self.c.queue
+        q = self.c.songs
         if self.pid is None and q.current in q.items and not self.queue.underMouse():
             self.queue.scrollTo(self.queue.rows.index(q.items.index(q.current), 1))
 

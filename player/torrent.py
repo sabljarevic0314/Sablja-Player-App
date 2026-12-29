@@ -26,7 +26,10 @@ try:
 except ImportError:                             # source app can still run without the optional torrent build
     lt = None
 
-AHEAD = 48 * 1024 * 1024        # asked for in order, in front of the place being read
+AHEAD = 8 * 1024 * 1024         # asked for with a deadline, in front of the place being read
+# Never 7, the top one: libtorrent takes those pieces from anywhere in the film, whatever it is told about their order.
+WATCHED = 4
+UNTIL_CHOSEN = 4 * 1024 * 1024      # bytes a second, before it is known which file is meant
 WINDOW = 256 * 1024 * 1024      # fetched at most in front of that place: a stream is not a download
 BEHIND = 64 * 1024 * 1024       # stays for a short jump back
 SPARE = 512 * 1024 * 1024       # what else may gather (watched, or left by a jump) before it is taken off the drive
@@ -71,6 +74,7 @@ class _Torrent:
     magnet: str
     busy: object                    # held while the handle is exchanged
     at: int = 0                     # the piece being played
+    known: float = 0.0              # when its files became known
     window: tuple | None = None     # the pieces that may be fetched now: (first, last, first of the file's end, its last)
 
 
@@ -156,7 +160,10 @@ class TorrentBackend:
             "peer_connect_timeout": 7,
             "request_timeout": 10,
             "strict_end_game_mode": False,
-            # Until a file is chosen nothing is wanted, and complete peers would be sent away and not met again for a minute
+            "min_reconnect_time": 10,
+            "smooth_connects": False,
+            "request_queue_time": 1,            # little is asked of each at a time: a slow one cannot hold up the first piece
+            "enable_outgoing_utp": False,       # it stalls at times, also with the last blocks of a piece; see _look
             "close_redundant_connections": False,
         })
         self.facts = {}                 # about the torrent in use: peers, seeds, rate (bytes a second), done (0-1)
@@ -217,6 +224,9 @@ class TorrentBackend:
         key = self._key(stream, magnet)
         with self.lock:
             if watch:
+                if self.opening != key:
+                    self.session.apply_settings({"enable_outgoing_utp": False})
+                    self.lonely = time.monotonic()
                 self.opening = key                          # from here on it is not tidied away
             going = self.going.get(key)
         if going:
@@ -236,9 +246,10 @@ class TorrentBackend:
     def _add(self, magnet, root, info=None, have=None, peers=(), index=0, wanted=()):
         params = lt.parse_magnet_uri(magnet)
         params.trackers = list(dict.fromkeys([*params.trackers, *TRACKERS]))
-        # Only the chosen file is downloaded. Not auto-managed: libtorrent would resume a paused torrent by itself,
-        # and everything watched earlier would go on taking the bandwidth.
-        params.flags |= lt.torrent_flags.default_dont_download
+        # From the first moment, or the first requests go to pieces anywhere in the film.
+        params.flags |= lt.torrent_flags.sequential_download
+        # Not auto-managed: libtorrent would resume a paused torrent by itself, and everything watched earlier would go on
+        # taking the bandwidth.
         params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
         root.mkdir(parents=True, exist_ok=True)
         params.save_path = str(root)
@@ -246,11 +257,16 @@ class TorrentBackend:
         if info:
             params.ti = info
             params.peers = list(peers)
-            params.file_priorities = [7 if i == index else 0 for i in range(info.num_files())]
+            params.file_priorities = [WATCHED if i == index else 0 for i in range(info.num_files())]
             params.piece_priorities = wanted                # from the first moment: seeders send away who wants nothing
         if have:
             params.have_pieces = have       # never with the flag no_verify_files: libtorrent 2.1.3 crashes the app then
-        return self.session.add_torrent(params)
+        handle = self.session.add_torrent(params)
+        if not info:
+            # Until a file is chosen everything is wanted, slowly: who wants nothing is sent away by all complete peers,
+            # and has lost the best ones when the film is to start.
+            handle.set_download_limit(UNTIL_CHOSEN)
+        return handle
 
     def prepare(self, stream, timeout=90, dropped=lambda: False, watch=True):
         """Fetch metadata and return torrent files while pieces begin buffering. dropped: tells that nobody waits any more."""
@@ -278,7 +294,7 @@ class TorrentBackend:
             path = storage.file_path(i).replace("\\", "/")
             if storage.file_size(i) > 0:
                 files.append(TorrentFile(i, path, storage.file_size(i)))
-        item.info, item.files = info, tuple(files)
+        item.info, item.files, item.known = info, tuple(files), time.monotonic()
         name = info.name()
         return TorrentOffer(key, name, item.files)
 
@@ -300,7 +316,7 @@ class TorrentBackend:
         with item.busy:
             item.at, item.window = first, None
             self._prioritize(offer.key, item)
-            item.handle.set_sequential_download(True)
+            item.handle.set_download_limit(0)
             item.handle.resume()
             item.handle.clear_piece_deadlines()
             self._aim(offer.key, item)
@@ -318,7 +334,7 @@ class TorrentBackend:
                 if save["index"] is not None:
                     wanted[save["index"]] = 4
             if self.current and self.current[0] == key:
-                wanted[self.current[1]] = 7
+                wanted[self.current[1]] = 7 if key in self.saving else WATCHED
             item.handle.prioritize_files(wanted)
             item.window = None
 
@@ -349,7 +365,7 @@ class TorrentBackend:
     @staticmethod
     def _wanted(item):
         a, b, c, d = item.window
-        return [7 if a <= p <= b or c <= p <= d else 0 for p in range(item.info.num_pieces())]
+        return [WATCHED if a <= p <= b or c <= p <= d else 0 for p in range(item.info.num_pieces())]
 
     def _keep_small(self):
         """In the background: what is no longer watched goes at once, what was watched goes while the film plays."""
@@ -360,8 +376,12 @@ class TorrentBackend:
                 idle = [k for k in self.torrents if k not in used]
                 key = self.current[0] if self.current else None
                 item = self.torrents.get(key)
+                chosen = self.torrents.get(self.opening)
             for k in idle:
                 self._forget(k)
+            if chosen and chosen is not item and chosen.known and time.monotonic() - chosen.known > 10 and self.opening not in self.saving:
+                with suppress(RuntimeError):
+                    chosen.handle.pause()                   # its files are known, and yet none was chosen
             if item and item.info:
                 try:
                     self._aim(key, item)
@@ -451,7 +471,6 @@ class TorrentBackend:
                 with self.lock:
                     if not self.closed:
                         item.handle = self._add(item.magnet, item.root, item.info, have, peers, index, self._wanted(item))
-                        item.handle.set_sequential_download(True)
 
     def save(self, stream, pick, begin, tell, dropped):
         """Copy a whole video out of a torrent while it arrives. pick(videos) chooses it; begin(suffix, size) opens the file;
@@ -472,7 +491,7 @@ class TorrentBackend:
                 raise OSError("Not enough room on the drive with the app's data, where a torrent is gathered first.")
             me["index"] = file.index
             self._prioritize(key, item)
-            item.handle.set_sequential_download(True)
+            item.handle.set_download_limit(0)
             item.handle.resume()
             offset, piece_size = item.info.files().file_offset(file.index), item.info.piece_length()
             at, stop = offset, offset + file.size
@@ -536,7 +555,7 @@ class TorrentBackend:
     def _look(self):
         """How the torrent in use is doing. When nobody sends anything for a while, trackers and DHT are asked again."""
         with self.lock:
-            key = self.current[0] if self.current else self.opening
+            key = self.opening or self.current and self.current[0]
             item = self.torrents.get(key)
         if not item:
             self.facts = {}
@@ -544,7 +563,7 @@ class TorrentBackend:
         try:
             s = item.handle.status()
             done = s.progress
-            if self.current and item.info:                  # of the whole film, not of the stretch wanted now
+            if self.current and self.current[0] == key and item.info:                  # of the whole film, not of the stretch wanted now
                 file = next(f for f in item.files if f.index == self.current[1])
                 done = item.handle.file_progress()[file.index] / file.size
             self.facts = {"peers": s.num_peers, "seeds": s.num_seeds, "rate": s.download_payload_rate, "done": done}
@@ -553,6 +572,7 @@ class TorrentBackend:
                 self.lonely = now
             elif now - self.lonely > 12:
                 self.lonely = now
+                self.session.apply_settings({"enable_outgoing_utp": True})      # some can be reached only in this way
                 self._call(item)
         except (RuntimeError, StopIteration, TypeError):     # it was just removed
             self.facts = {}
@@ -572,7 +592,7 @@ class TorrentBackend:
     def _want(self, item, piece, last):
         """This piece first, then the ones after it in playing order."""
         item.at = piece
-        ahead = max(4, min(AHEAD, self.ahead) // item.info.piece_length())
+        ahead = max(2, min(AHEAD, self.ahead) // item.info.piece_length())
         for n, p in enumerate(range(piece, min(last, piece + ahead) + 1)):
             if not item.handle.have_piece(p):
                 item.handle.set_piece_deadline(p, 500 + 250 * n)

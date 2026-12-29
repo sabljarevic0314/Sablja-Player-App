@@ -27,7 +27,8 @@ READ_LOCAL = {"cache": "auto", "demuxer-readahead-secs": 20, "demuxer-max-bytes"
               "cache-pause-initial": False, "http-header-fields": []}
 READ_REMOTE = {"cache": "yes", "demuxer-readahead-secs": 20, "demuxer-max-bytes": 256 * MB, "demuxer-max-back-bytes": 64 * MB,
                "cache-pause-initial": True, "cache-pause-wait": 3}
-READ_TORRENT = READ_REMOTE | {"demuxer-max-bytes": 96 * MB, "demuxer-max-back-bytes": 32 * MB}      # already on the drive: no second copy in memory
+READ_TORRENT = READ_REMOTE | {"demuxer-max-bytes": 96 * MB, "demuxer-max-back-bytes": 32 * MB,      # already on the drive: no second copy in memory
+                               "cache-pause-wait": 1}
 
 
 class Engine(QObject):

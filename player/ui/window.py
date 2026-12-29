@@ -233,7 +233,9 @@ class Window(QMainWindow):
         if paths:
             self.control.enqueue(paths)
             what = name if name and len(paths) == 1 else (name + ": " if name else "") + plural(len(paths), "item")
-            self.toast(f"{what} added to the queue" + ("" if self.control.active else ". Press play to start it"))
+            where = "the queue" if any(self.control.is_song(p) for p in paths) else "what to watch"
+            then = ". Press play to start it" if not self.control.active else ", after the music" if self.control.waiting else ""
+            self.toast(f"{what} added to {where}{then}")
 
     def flip_theme(self):
         self.lib.set("theme", "Black" if self.lib.get("theme") == "White" else "White")
@@ -320,6 +322,10 @@ class Window(QMainWindow):
 
     def reopen_stream(self):
         """Play while no file is open. True when a stream is what it was for."""
+        c = self.control
+        if not self.opening and c.songs.items and self.stack.currentWidget() is self.pages["music"]:
+            c.use_songs()                               # Play on the Music page means the music, whatever was watched before
+            return False
         if self.opening:
             if self.opening["error"]:
                 if info := self.opening["info"] or self.last_stream:
@@ -366,18 +372,18 @@ class Window(QMainWindow):
             if self.stalled:
                 self.engine.osd("", 1)                  # it moves again: the note goes from the picture
                 self.bar.refresh()
-            self.stalled = 0
+            self.stalled, self.pages["streaming"].best = 0, None
             if self.stream:
                 self.stream.pop("hunting", None)        # it plays: from here on the source is changed only by the user
             return
         if self.opening is None and not c.paused:
             self.stalled += 1
             facts = self.pages["streaming"].torrent_facts() if self.stream and self.stream.get("torrent") else ""
-            slow = "\nThis source is slow. Another one is under Sources." if self.stalled > 20 else ""
+            slow = "\nThis source is slow. Another one is under Sources." if self.pages["streaming"].struggling() else ""
             if c.video:
                 self.engine.osd("  ·  ".join(x for x in (text, facts) if x) + slow, 1400)
             page, s = self.pages["streaming"], self.stream
-            if self.stalled > 25 and s and s.get("hunting") and not c.tracks and not page.arriving() and page.next_source(s) is not None:
+            if self.stalled > 25 and s and s.get("hunting") and not c.tracks and page.struggling() and page.next_source(s) is not None:
                 return page.try_another(s)
             if self.stalled % 10 == 5 and facts:
                 self.pages["streaming"].kick()
@@ -656,8 +662,8 @@ class Window(QMainWindow):
         if ctrl and k == K.Key_M:
             self.enter_mini()
             return True
-        if ctrl and k == K.Key_S and self.control.queue.items:
-            new_playlist(self, [i.path for i in self.control.queue.items if "://" not in i.path])
+        if ctrl and k == K.Key_S and self.control.songs.items:
+            new_playlist(self, [i.path for i in self.control.songs.items])
             return True
         if k == K.Key_N and self.stack.currentWidget() is self.pages["videos"] and (ctrl or mod == MOD.ControlModifier | MOD.ShiftModifier):
             self.pages["videos"].add_files() if ctrl else self.pages["videos"].add_folder()

@@ -57,7 +57,7 @@ class Rows(QAbstractTableModel):
         c = self.control
         if not c.active or isinstance(self.rows[n], Group):
             return False
-        return self.uids[n] == c.queue.current.uid if self.uids else self.rows[n].path == c.path
+        return bool(c.queue.current) and self.uids[n] == c.queue.current.uid if self.uids else self.rows[n].path == c.path
 
     def data(self, i, role=Qt.ItemDataRole.DisplayRole):
         r, col = self.rows[i.row()], i.column()

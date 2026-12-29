@@ -20,7 +20,7 @@ class QueuePage(QWidget):
         super().__init__(objectName="page")
         self.ctx, self.control = ctx, ctx.control
         self.detail = label(muted=True)
-        self.save = button("Save as playlist", lambda: new_playlist(ctx, [i.path for i in self.control.queue.items]), icon_name="playlist")
+        self.save = button("Save as playlist", lambda: new_playlist(ctx, [i.path for i in self.control.songs.items]), icon_name="playlist")
         self.clear = button("Clear", self.control.clear, icon_name="delete")
         self.stale = False
         self.list = TrackList(ctx, editable=True, leaves=True)
@@ -46,7 +46,7 @@ class QueuePage(QWidget):
 
     def refresh(self):
         self.stale = False
-        items = self.control.queue.items
+        items = self.control.songs.items
         tracks = self.ctx.lib.tracks(i.path for i in items)
         self.list.show_rows(tracks, [i.uid for i in items], keep=True)
         self.detail.setText(total(tracks))
@@ -58,7 +58,7 @@ class QueuePage(QWidget):
         super().showEvent(e)
         if self.stale:
             self.refresh()
-        q = self.control.queue
+        q = self.control.songs
         if q.current in q.items:
             self.list.scrollTo(self.list.rows.index(q.items.index(q.current), 1), TrackList.ScrollHint.PositionAtCenter)
 

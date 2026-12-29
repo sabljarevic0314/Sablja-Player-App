@@ -121,15 +121,17 @@ def test_resume(control, clip, monkeypatch):
 
 
 def test_session(control, clip):
-    control.play_paths([clip("tone.mp3"), clip("clip.mkv")], 1)
+    control.play_paths([clip("tone.mp3"), clip("tone.flac")], 1)
     assert wait(lambda: control.time > 0.1)
-    control.seek(4)
-    assert wait(lambda: (control.engine.value("time-pos") or 0) >= 4)
+    control.seek(1)
+    assert wait(lambda: (control.engine.value("time-pos") or 0) >= 1)
+    control.toggle()
+    assert wait(lambda: control.paused)
     control.save_session()
     control.clear()
     assert not control.active
     control.restore_session()
-    assert wait(lambda: control.time > 3.9 and control.paused) and control.path == clip("clip.mkv")
+    assert wait(lambda: control.time > 0.9 and control.paused) and control.path == clip("tone.flac")
     assert len(control.queue.items) == 2
 
 
@@ -163,3 +165,46 @@ def test_never_goes_online(control, tmp_path):
 def test_garbage_is_collected_on_the_ui_thread_only(control):
     import gc
     assert not gc.isenabled() and control.engine and wait(lambda: gc.get_count()[0] < 2000, 3)
+
+
+def test_what_is_watched_leaves_the_songs_alone(control, clip):
+    c, songs = control, [clip("tone.mp3"), clip("tone.flac")]
+    listed = lambda: [i.path for i in c.songs.items]
+    c.play_paths(songs, 1)
+    assert wait(lambda: c.active and c.tracks)
+    c.play_paths([clip("clip.mkv")])                                # a video
+    assert wait(lambda: c.video) and listed() == songs and c.path == clip("clip.mkv")
+    c.enqueue([clip("tone.ogg")])                                   # a song added meanwhile does not follow the video
+    assert listed() == [*songs, clip("tone.ogg")] and c.queue.peek() is None
+    c.play_paths(["http://127.0.0.1:9/film.mkv"])                   # a stream
+    assert c.remote and listed() == [*songs, clip("tone.ogg")]
+    c.clear()
+    assert c.active and not c.songs.items                           # clearing the songs does not stop the film
+    c.enqueue(songs)
+    c.save_session()
+    assert c.lib.get("session")["paths"] == songs
+    c.play_uid(c.songs.items[0].uid)
+    assert wait(lambda: c.active and c.tracks) and c.path == songs[0] and c.queue is c.songs
+
+
+def test_videos_added_to_music_come_after_it(control, clip):
+    c = control
+    c.play_paths([clip("tone.mp3")])
+    assert wait(lambda: c.active and c.duration)
+    c.enqueue([clip("clip.mkv")])
+    assert len(c.songs.items) == 1 and c.waiting
+    c.seek(c.duration - 0.3)
+    assert wait(lambda: c.video, 10) and c.path == clip("clip.mkv") and not c.waiting
+
+
+def test_a_mixed_folder_plays_what_was_chosen(control, clip):
+    c = control
+    c.play_paths([clip("clip.mkv"), clip("tone.mp3"), clip("tone.flac")], 2)
+    assert c.path == clip("tone.flac") and [i.path for i in c.songs.items] == [clip("tone.mp3"), clip("tone.flac")]
+
+
+def test_an_old_session_with_videos(control, clip):
+    c = control
+    c.lib.set("session", {"paths": [clip("clip.mkv"), clip("tone.mp3")], "index": 1, "time": 0})
+    c.restore_session()
+    assert [i.path for i in c.songs.items] == [clip("tone.mp3")] and c.path == clip("tone.mp3")

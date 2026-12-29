@@ -24,8 +24,11 @@ class Control(QObject):
     def __init__(self, engine, library):
         super().__init__()
         self.engine, self.lib = engine, library
-        self.queue = Queue()
-        self.queue.shuffle, self.queue.repeat = library.get("shuffle"), library.get("repeat")
+        self.songs = Queue()            # the queue of the Music page: what is watched never touches it
+        self.songs.shuffle, self.songs.repeat = library.get("shuffle"), library.get("repeat")
+        self.watched = Queue()          # the videos or the stream that play, played or were added to be watched
+        self.queue = self.songs         # the one in use: what plays, and what Play, Next and Previous mean
+        self.waiting = False            # videos were added while music is in use: they follow after it
         self.entry = 0                  # the engine's id of the file that is playing
         self.entries = {}               # engine id -> uid in the queue
         self.active = False             # a file is open (playing or paused)
@@ -86,11 +89,20 @@ class Control(QObject):
 
     # ---- opening
     def play_paths(self, paths, start=0):
-        """Replace the queue and play. start: which of them first (with shuffle and no choice, any)."""
+        """Replace the queue of their kind and play. start: which of them first (with shuffle and no choice, any)."""
         self.save_position()
         paths = list(paths)
         if not paths:
             return
+        q = self._queue_for(paths[start or 0])
+        if q is self.watched and self.queue is not q:
+            q.shuffle, q.repeat = False, "off"
+        kept = [n for n, p in enumerate(paths) if self._queue_for(p) is q]      # a mixed folder: what the first one is
+        if start is not None:
+            start = kept.index(start)
+        paths, self.queue = [paths[n] for n in kept], q
+        if q is self.watched:
+            self.waiting = False
         if start is None:
             start = self.queue.rng.randrange(len(paths)) if self.queue.shuffle else 0
         self.queue.replace(paths, start)
@@ -99,21 +111,46 @@ class Control(QObject):
 
     def play_in_order(self, paths, start):
         """Episodes of a show: never shuffled."""
-        if self.queue.shuffle:
-            self.set_shuffle(False)
+        self.watched.shuffle = False
         self.play_paths(paths, start)
 
     def enqueue(self, paths, next_=False):
         paths = list(paths)
         if not paths:
             return
-        (self.queue.add_next if next_ else self.queue.add)(paths)
+        videos = [p for p in paths if self._queue_for(p) is self.watched]
+        songs = [p for p in paths if self._queue_for(p) is self.songs]
+        if songs:
+            (self.songs.add_next if next_ else self.songs.add)(songs)
+        if videos:
+            if self.queue is not self.watched and not self.waiting:
+                self.watched.clear()                        # what was watched before is over
+                self.waiting = True
+            (self.watched.add_next if next_ else self.watched.add)(videos)
+        if not self.active:
+            self._use(self.songs if songs or not videos else self.watched)
         self._prepare()                 # adding never starts anything: that is what Play is for
         self.queue_changed.emit()
 
+    def _queue_for(self, path):
+        return self.watched if is_remote(path) or is_video(path) else self.songs
+
+    def is_song(self, path):
+        return self._queue_for(path) is self.songs
+
+    def use_songs(self):
+        self._use(self.songs)
+
+    def _use(self, q):
+        self.queue = q
+        if q is self.watched:
+            self.waiting = False
+
     def play_uid(self, uid):
         self.save_position()
-        if self.queue.goto(uid):
+        if q := self._holding(uid):
+            self._use(q)
+            q.goto(uid)
             self._open()
 
     def _open(self, paused=False, start=None, again=False):
@@ -189,6 +226,10 @@ class Control(QObject):
 
     def _advance(self):
         if self.queue.next(auto=True):
+            self._open()
+        elif self.waiting and self.watched.items:
+            self._use(self.watched)
+            self.watched.current = self.watched.order[0]
             self._open()
         else:
             self.stop()
@@ -304,20 +345,27 @@ class Control(QObject):
 
     def set_shuffle(self, on):
         self.queue.set_shuffle(on)
-        self.lib.set("shuffle", on)
+        if self.queue is self.songs:
+            self.lib.set("shuffle", on)
         self._prepare()
         self.state_changed.emit()
 
     def cycle_repeat(self):
         self.queue.repeat = {"off": "all", "all": "one", "one": "off"}[self.queue.repeat]
-        self.lib.set("repeat", self.queue.repeat)
+        if self.queue is self.songs:
+            self.lib.set("repeat", self.queue.repeat)
         self._prepare()
         self.state_changed.emit()
 
     # ---- queue edits
+    def _holding(self, uid):
+        return next((q for q in (self.songs, self.watched) if q.by_uid(uid)), None)
+
     def remove(self, uids):
-        was = self.active
-        if self.queue.remove(uids):
+        was, q = self.active, uids and self._holding(uids[0])
+        if not q:
+            return
+        if q.remove(uids) and q is self.queue:
             if was and not self.paused and self.queue.current:
                 self._open()
             else:
@@ -327,14 +375,16 @@ class Control(QObject):
         self.queue_changed.emit()
 
     def move(self, uids, row):
-        self.queue.move(uids, row)
+        self.songs.move(uids, row)
         self._prepare()
         self.queue_changed.emit()
 
     def clear(self):
+        """Empty the queue of songs. What is being watched goes on."""
         self.save_position()
-        self.queue.clear()
-        self.stop()
+        self.songs.clear()
+        if self.queue is self.songs:
+            self.stop()
         self.queue_changed.emit()
 
     # ---- sound
@@ -392,16 +442,19 @@ class Control(QObject):
 
     def save_session(self):
         self.save_position()
-        q = self.queue
-        items = [i for i in q.items if not is_remote(i.path)]           # a stream's address does not live that long
-        self.lib.set("session", {"paths": [i.path for i in items], "index": items.index(q.current) if q.current in items else -1,
-                                 "time": self.time if self.active else 0})
+        q = self.songs
+        on = self.active and self.queue is q
+        self.lib.set("session", {"paths": [i.path for i in q.items], "index": q.items.index(q.current) if q.current in q.items else -1,
+                                 "time": self.time if on else self.lib.position(q.current.path) if q.current else 0})
 
     def restore_session(self):
         """Bring back the last queue, paused where it was."""
         s = self.lib.get("session") or {}
-        if s.get("paths"):
-            self.queue.replace(s["paths"], s["index"])
+        at = s.get("index", -1)
+        kept = [(n, p) for n, p in enumerate(s.get("paths") or ()) if self._queue_for(p) is self.songs]    # older versions kept videos too
+        if kept:
+            now = next((i for i, (n, _) in enumerate(kept) if n == at), -1)
+            self.songs.replace([p for _, p in kept], now)
             self.queue_changed.emit()
             if self.queue.current and os.path.isfile(self.queue.current.path):
                 self._open(paused=True, start=s["time"])

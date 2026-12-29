@@ -4,6 +4,7 @@ that has lists of its own, a page per title, and the add-ons."""
 import hashlib
 import os
 import threading
+import time
 import webbrowser
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +123,7 @@ class StreamingPage(QWidget):
         self.section, self.meta, self.videos, self.stream_rows = "movie", None, [], []
         self.torrent_backend, self.making = None, threading.Lock()
         self.torrent_pool.submit(self._clear_torrents)
+        self.best = None                # the best that the stream now waited for has done: (source, signs, when)
         self.browse_token = self.stream_token = 0
         self.jobs, self.seen, self.fetching = [], set(), False         # the lists on screen: where each goes on
         self.waiting = 0                # add-ons that have not answered yet about sources
@@ -529,6 +531,8 @@ class StreamingPage(QWidget):
     def _installed_done(self, result, error):
         self.loading, self.loaded = False, True
         self.installed = [m for m, _ in result or [] if m]
+        if any(addons.serves(a, "stream") for a in self.installed):
+            self.submit(self._backend, lambda *_: None, self.torrent_pool)      # it finds its way into the network before it is needed
         self.unreachable = [u for m, u in result or [] if not m]
         self._fill_own_tabs()
         self._fill_addons()
@@ -1209,6 +1213,19 @@ class StreamingPage(QWidget):
     def arriving(self):
         """Does the torrent in use send at least something?"""
         return bool(self.torrent_backend and self.torrent_backend.facts.get("rate", 0) > 50_000)
+
+    def struggling(self, seconds=25):
+        """Has it been waiting that long without getting any better? More people, a higher speed or a fuller buffer than
+        ever before in this wait are signs that it is on its way: then it is left in peace."""
+        f = self.torrent_backend.facts if self.torrent_backend else {}
+        info = (self.ctx.opening or {}).get("info") or self.ctx.streamed() or {}
+        source, now = (info.get("ident"), info.get("source")), time.monotonic()
+        signs = (f.get("rate", 0) / 1.1, f.get("peers", 0), self.ctx.control.buffering or 0)
+        if self.best is None or self.best[0] != source:
+            self.best = (source, signs, now)
+        elif any(a > b for a, b in zip(signs, self.best[1])):
+            self.best = (source, tuple(max(a, b) for a, b in zip((f.get("rate", 0), *signs[1:]), self.best[1])), now)
+        return now - self.best[2] > seconds
 
     def kick(self):
         if (backend := self.torrent_backend) and not self.closed:
