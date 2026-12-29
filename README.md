@@ -49,8 +49,9 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
   Stremio-compatible add-ons (Add-ons tab; paste a manifest, configure-page or `stremio://` link). Cinemeta fills Movies and
   Series, Anime Kitsu fills Anime; Torrentio has no catalog, only sources. Direct HTTP/HTTPS sources play in the player.
   Torrent results play through the built-in torrent engine, which downloads only the chosen file and adds a few public
-  trackers so that peers are found faster. Streamed torrents stay on the PC; with a limit
-  chosen in **Settings**, the ones streamed longest ago are deleted beyond it.
+  trackers so that peers are found faster. A stream is not a download: only a
+  stretch in front of the player is fetched, what was watched is taken off the drive while the film plays (about 1 GB
+  is there at most), and nothing stays after it. **Download** is what saves a video.
 - **When a stream breaks**: it is taken up again where it was, twice; then the player says so and offers another source. While it
   waits it says what for, with the number of people and the speed for torrents.
 - **Languages**: the Audio button under the video lists its sound tracks, and there and in Settings a language can be chosen that

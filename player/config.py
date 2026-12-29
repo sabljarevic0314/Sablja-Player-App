@@ -20,7 +20,6 @@ DEFAULTS = {
     "video_files": [],              # single videos added by hand
     "video_kinds": {},              # folder or file -> films / shows / anime, where the user has said which
     "artist_info": True,            # pictures and a few words about artists, from Deezer and Wikipedia
-    "torrent_cache_gb": 0,          # what streamed torrents may keep on the drive; the oldest go first; 0: no limit
     "addon_urls": [],               # Stremio-compatible streaming add-ons
     "audio_lang": "",               # "" is the file's own first choice, else a name from control.LANGUAGES
     "sub_lang": "",

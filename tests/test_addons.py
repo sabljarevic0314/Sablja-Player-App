@@ -33,13 +33,10 @@ def test_apart():
     assert not addons.kept_apart({"prefixes": ["tt", "x"]}) and not addons.kept_apart({"prefixes": []})
 
 
-def test_torrent_cache_keeps_to_its_limit(tmp_path):
-    import os
-    from player.torrent import make_room
-    for n, name in enumerate(("a" * 40, "b" * 40, "keep-me")):
+def test_what_streams_left_behind_is_deleted(tmp_path):
+    from player.torrent import clear_out
+    for name in ("a" * 40, "b" * 40, "keep-me"):
         (tmp_path / name).mkdir()
-        f = tmp_path / name / "x"
-        f.write_bytes(os.urandom(100_000))
-        os.utime(f, (1000 + n, 1000 + n))
-    make_room(tmp_path, 150_000)
+        (tmp_path / name / "x").write_bytes(b"x")
+    clear_out(tmp_path, keep=("b" * 40,))
     assert sorted(p.name for p in tmp_path.iterdir()) == ["b" * 40, "keep-me"]

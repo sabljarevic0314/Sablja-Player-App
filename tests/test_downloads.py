@@ -173,16 +173,95 @@ def test_out_of_a_torrent_while_another_file_of_it_plays(tmp_path, monkeypatch):
         assert until(lambda: not d.active, 40) and d.state == "done", (d.state, d.error)
         assert d.path.read_bytes() == FILM[::-1] and d.path.name == "Two.mkv"
         assert not backend.reads and not backend.saving                         # nothing stays in memory
-        assert backend.torrents                                                 # it was there to be watched: kept
-        for t in backend.torrents.values():
-            backend.session.remove_torrent(t.handle, lt.session.delete_files)
-        backend.torrents.clear()
-        time.sleep(1)
-        import shutil
-        shutil.rmtree(tmp_path / "cache" / stream["infoHash"], ignore_errors=True)
+        backend.opening = None
+        assert until(lambda: not any((tmp_path / "cache").iterdir()))           # nobody watches or saves it any more: gone
         d = box.add("Three", str(tmp_path / "out"), job("E03"))
         assert until(lambda: not d.active, 40) and d.path.read_bytes() == FILM * 2, d.error
-        assert not backend.torrents                                             # only for the download: not kept twice
+        assert until(lambda: not any((tmp_path / "cache").iterdir()))           # only for the download: not kept twice
     finally:
         box.close()
         backend.close()
+
+
+def test_a_stream_is_not_a_download(tmp_path, monkeypatch):
+    """A film is played to its end from a torrent: little of it is ever on the drive, a jump back works, nothing stays."""
+    lt = pytest.importorskip("libtorrent")
+    import os
+    from urllib.request import Request, urlopen
+    from player import torrent
+    monkeypatch.setattr(torrent, "TRACKERS", ())
+    monkeypatch.setattr(torrent, "TAIL", 512 * 1024)
+    MB = 1024 * 1024
+    quiet = {"enable_dht": False, "enable_lsd": False, "enable_upnp": False, "enable_natpmp": False}
+    pack = tmp_path / "seed" / "Film"
+    pack.mkdir(parents=True)
+    film = os.urandom(120 * MB + 12345)
+    (pack / "a.nfo").write_bytes(b"x" * 1000)           # so that the film does not begin with a piece
+    (pack / "film.mkv").write_bytes(film)
+    store = lt.file_storage()
+    lt.add_files(store, str(pack))
+    made = lt.create_torrent(store, 256 * 1024, lt.create_torrent.v1_only)
+    lt.set_piece_hashes(made, str(pack.parent))
+    info = lt.torrent_info(made.generate())
+    seed = lt.session({"listen_interfaces": "127.0.0.1:0", **quiet})
+    p = lt.add_torrent_params()
+    p.ti, p.save_path = info, str(pack.parent)
+    seed.add_torrent(p)
+    cache = tmp_path / "cache"
+    backend = torrent.TorrentBackend(folder=cache)
+    backend.ahead, backend.margin, backend.behind, backend.spare = 8 * MB, 2 * MB, 2 * MB, 10 * MB
+    backend.session.apply_settings({**quiet, "listen_interfaces": "127.0.0.1:0"})
+    stream, kept = {"infoHash": str(info.info_hash())}, []
+    add = backend._add
+
+    def counted(*a):
+        if len(a) > 3:
+            kept.append(sum(a[3]))                      # pieces that stayed through a trim
+        return add(*a)
+    monkeypatch.setattr(backend, "_add", counted)
+    look, refused = backend._look, []
+
+    def watch_state():
+        for t in list(backend.torrents.values()):
+            try:
+                if "checking" in str(t.handle.status().state) and kept:
+                    refused.append(1)
+            except RuntimeError:
+                pass
+        look()
+    monkeypatch.setattr(backend, "_look", watch_state)
+
+    def meet():
+        while not backend.closed:
+            for t in list(backend.torrents.values()):
+                try:
+                    if not t.handle.status().num_peers:
+                        t.handle.connect_peer(("127.0.0.1", seed.listen_port()))
+                except RuntimeError:
+                    pass
+            time.sleep(0.1)
+    threading.Thread(target=meet, daemon=True).start()
+    try:
+        offer = backend.prepare(stream, timeout=30)
+        url = backend.stream_url(offer, next(f.index for f in offer.files if f.video))
+        time.sleep(3)
+        paused = torrent.on_drive(cache)
+        got, most = 0, 0
+        with urlopen(url, timeout=60) as r:
+            while data := r.read(MB):
+                assert data == film[got:got + len(data)], got
+                got += len(data)
+                most = max(most, torrent.on_drive(cache))
+                time.sleep(0.05)
+        print(f"paused {paused / MB:.1f} MB, most {most / MB:.1f} MB of {len(film) / MB:.1f}, pieces kept {kept}")
+        assert paused < 20 * MB                         # a paused player does not fetch the film
+        assert got == len(film) and most < 45 * MB
+        assert not refused                              # what stayed was taken as it is, the film not read through
+        assert len(kept) > 2 and max(kept) > 0          # and what lay ahead was not fetched twice
+        with urlopen(Request(url, headers={"Range": f"bytes={MB}-{3 * MB - 1}"}), timeout=60) as r:
+            assert r.read() == film[MB:3 * MB]          # back to what was taken off the drive
+        backend.pause_current()
+        assert until(lambda: not any(cache.iterdir()))
+    finally:
+        backend.close()
+    assert not any(cache.iterdir())

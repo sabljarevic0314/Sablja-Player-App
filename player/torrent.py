@@ -1,13 +1,17 @@
 """Native BitTorrent buffering and a loopback HTTP reader for libmpv."""
 
 import ctypes
+import hashlib
 import mimetypes
+import msvcrt
+import os
 import re
 import select
 import shutil
 import socket
 import threading
 import time
+from contextlib import suppress
 from ctypes import wintypes
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +27,11 @@ except ImportError:                             # source app can still run witho
     lt = None
 
 AHEAD = 48 * 1024 * 1024        # asked for in order, in front of the place being read
+WINDOW = 256 * 1024 * 1024      # fetched at most in front of that place: a stream is not a download
+BEHIND = 64 * 1024 * 1024       # stays for a short jump back
+SPARE = 512 * 1024 * 1024       # what else may gather (watched, or left by a jump) before it is taken off the drive
+MARGIN = 32 * 1024 * 1024       # wanted beyond that, but only at a trickle: whoever wants nothing more is sent away by the others
+TRICKLE = 16 * 1024             # bytes a second
 TAIL = 4 * 1024 * 1024          # mkv and mp4 keep their seek index at the end: fetched with the start
 # Many add-on results name no tracker; with these a torrent finds peers in seconds instead of waiting on the DHT.
 TRACKERS = ("udp://tracker.opentrackr.org:1337/announce", "udp://open.demonii.com:1337/announce",
@@ -55,26 +64,23 @@ class TorrentOffer:
 
 @dataclass
 class _Torrent:
-    handle: object
+    handle: object                  # another one after every trim
     info: object
     root: Path
     files: tuple[TorrentFile, ...]
+    magnet: str
+    busy: object                    # held while the handle is exchanged
+    at: int = 0                     # the piece being played
+    window: tuple | None = None     # the pieces that may be fetched now: (first, last, first of the file's end, its last)
 
 
-def make_room(root, limit):
-    """Delete what was streamed longest ago until the rest is within the limit. Only folders named by an info hash, which
-    is how this backend names its own; anything else in there is left alone."""
-    kept = []
-    for folder in root.iterdir():
-        if folder.is_dir() and not folder.is_symlink() and re.fullmatch(r"[a-z0-9]{32,40}", folder.name):
-            files = [f.stat() for f in folder.rglob("*") if f.is_file()]
-            kept.append((max((s.st_mtime for s in files), default=0), on_drive(folder), folder))
-    total = sum(size for _, size, _ in kept)
-    for _, size, folder in sorted(kept, key=lambda k: k[0]):
-        if total <= limit:
-            break
-        shutil.rmtree(folder, ignore_errors=True)
-        total -= size
+def clear_out(root, keep=()):
+    """Delete what streams left behind. Only folders named by an info hash, which is how this backend names its own;
+    anything else in there is left alone."""
+    if root.is_dir():
+        for folder in root.iterdir():
+            if folder.name not in keep and re.fullmatch(r"[a-z0-9]{32,40}", folder.name) and folder.is_dir() and not folder.is_symlink():
+                shutil.rmtree(folder, ignore_errors=True)
 
 
 def on_drive(folder):
@@ -89,6 +95,29 @@ def on_drive(folder):
     return total
 
 
+def open_alone(path):
+    """The file, once nobody else has it open; OSError until then."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    handle = k.CreateFileW(str(path), 0xC0000000, 0, None, 3, 0x80, None)      # read and write, shared with nobody, must exist
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDWR | os.O_BINARY), "r+b")
+
+
+def punch(f, start, end):
+    """Give the drive back what lies between two places of a file, whose size stays."""
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.DeviceIoControl.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                  wintypes.LPVOID, wintypes.LPVOID)
+    handle, got = msvcrt.get_osfhandle(f.fileno()), wintypes.DWORD()
+    where = (ctypes.c_longlong * 2)(start, end)
+    for code, data, size in ((0x900C4, None, 0), (0x980C8, where, 16)):         # FSCTL_SET_SPARSE, FSCTL_SET_ZERO_DATA
+        if not k.DeviceIoControl(handle, code, data, size, None, 0, ctypes.byref(got), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
 class _LocalServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -97,14 +126,16 @@ class _LocalServer(ThreadingHTTPServer):
 class TorrentBackend:
     """Resolve an add-on torrent result and expose one selected file as a local byte-range URL."""
 
-    def __init__(self, folder=None, limit_gb=0):
+    def __init__(self, folder=None):
         if lt is None:
             raise RuntimeError("Native torrent support is missing from this build")
         self.root = Path(folder or DATA / "torrents")
         self.root.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
-        if limit_gb:
-            make_room(self.root, limit_gb * 1024 ** 3)      # before the session opens any of them
+        clear_out(self.root)            # before the session opens any of them
+        self.ahead, self.margin, self.behind, self.spare = WINDOW, MARGIN, BEHIND, SPARE
+        self.going = {}                 # key -> event: torrents whose files are being deleted
+        self.removed = {}               # info hash -> event: set when libtorrent has let go of it
         self.torrents = {}
         self.current = self.opening = None
         self.saving = {}                # info hash -> [{"index": file}]: downloads, which go on whatever is watched
@@ -133,6 +164,8 @@ class TorrentBackend:
         self.reads = {}                 # (info hash, piece) -> [[event, bytes]]: who waits for a piece on its way out of libtorrent
         self.alerts = threading.Thread(target=self._alerts, name="sablja-torrent-alerts", daemon=True)
         self.alerts.start()
+        self.keeper = threading.Thread(target=self._keep_small, name="sablja-torrent-keeper", daemon=True)
+        self.keeper.start()
         backend = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -179,33 +212,49 @@ class TorrentBackend:
                 return xt[len("urn:btih:"):].casefold()
         return str(hash(magnet))
 
-    def _get_torrent(self, stream):
+    def _get_torrent(self, stream, watch=False):
         magnet = self._magnet(stream)
         key = self._key(stream, magnet)
         with self.lock:
-            if key in self.torrents and self.torrents[key].handle.is_valid():
-                item = self.torrents[key]
-                item.handle.resume()
-                return key, item
-            params = lt.parse_magnet_uri(magnet)
-            params.trackers = list(dict.fromkeys([*params.trackers, *TRACKERS]))
-            # Only the chosen file is downloaded. Not auto-managed: libtorrent would resume a paused torrent by itself,
-            # and everything watched earlier would go on taking the bandwidth.
-            params.flags |= lt.torrent_flags.default_dont_download
-            params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
-            root = self.root / re.sub(r"[^a-zA-Z0-9_-]", "_", key)
-            root.mkdir(parents=True, exist_ok=True)
-            params.save_path = str(root)
-            params.storage_mode = lt.storage_mode_t.storage_mode_sparse
-            handle = self.session.add_torrent(params)
-            self.torrents[key] = _Torrent(handle, None, root, ())
-            return key, self.torrents[key]
+            if watch:
+                self.opening = key                          # from here on it is not tidied away
+            going = self.going.get(key)
+        if going:
+            going.wait(15)
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("Not wanted any more")
+            if key not in self.torrents:
+                root = self.root / re.sub(r"[^a-zA-Z0-9_-]", "_", key)
+                self.torrents[key] = _Torrent(self._add(magnet, root), None, root, (), magnet, threading.RLock())
+                return key, self.torrents[key]
+            item = self.torrents[key]
+        with item.busy:
+            item.handle.resume()
+        return key, item
+
+    def _add(self, magnet, root, info=None, have=None, peers=(), index=0, wanted=()):
+        params = lt.parse_magnet_uri(magnet)
+        params.trackers = list(dict.fromkeys([*params.trackers, *TRACKERS]))
+        # Only the chosen file is downloaded. Not auto-managed: libtorrent would resume a paused torrent by itself,
+        # and everything watched earlier would go on taking the bandwidth.
+        params.flags |= lt.torrent_flags.default_dont_download
+        params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+        root.mkdir(parents=True, exist_ok=True)
+        params.save_path = str(root)
+        params.storage_mode = lt.storage_mode_t.storage_mode_sparse
+        if info:
+            params.ti = info
+            params.peers = list(peers)
+            params.file_priorities = [7 if i == index else 0 for i in range(info.num_files())]
+            params.piece_priorities = wanted                # from the first moment: seeders send away who wants nothing
+        if have:
+            params.have_pieces = have       # never with the flag no_verify_files: libtorrent 2.1.3 crashes the app then
+        return self.session.add_torrent(params)
 
     def prepare(self, stream, timeout=90, dropped=lambda: False, watch=True):
         """Fetch metadata and return torrent files while pieces begin buffering. dropped: tells that nobody waits any more."""
-        key, item = self._get_torrent(stream)
-        if watch:
-            self.opening = key
+        key, item = self._get_torrent(stream, watch)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if self.closed or dropped():
@@ -213,16 +262,16 @@ class TorrentBackend:
                     item.handle.pause()
                 raise RuntimeError("Not wanted any more")
             try:
-                status = item.handle.status()
-                if status.has_metadata:
-                    break
+                with item.busy:
+                    if item.handle.status().has_metadata:
+                        info = item.handle.get_torrent_info()
+                        break
             except RuntimeError as e:
                 raise RuntimeError(f"Torrent stopped: {e}") from e
             time.sleep(0.2)
         else:
             raise TimeoutError("Nobody who shares this torrent could be reached.")
 
-        info = item.handle.get_torrent_info()
         storage = info.files()
         files = []
         for i in range(storage.num_files()):
@@ -246,14 +295,18 @@ class TorrentBackend:
         self.current = (offer.key, file.index)
         if self.opening == offer.key:
             self.opening = None
-        self._prioritize(offer.key, item)
-        item.handle.set_sequential_download(True)
-        item.handle.resume()
-        item.handle.clear_piece_deadlines()
         offset, piece_size = storage.file_offset(file.index), item.info.piece_length()
-        self._want(item, offset // piece_size, (offset + file.size - 1) // piece_size)
-        for piece in range((offset + max(0, file.size - TAIL)) // piece_size, (offset + file.size - 1) // piece_size + 1):
-            item.handle.set_piece_deadline(piece, 2000)
+        first, last = offset // piece_size, (offset + file.size - 1) // piece_size
+        with item.busy:
+            item.at, item.window = first, None
+            self._prioritize(offer.key, item)
+            item.handle.set_sequential_download(True)
+            item.handle.resume()
+            item.handle.clear_piece_deadlines()
+            self._aim(offer.key, item)
+            self._want(item, first, last)
+            for piece in range((offset + max(0, file.size - TAIL)) // piece_size, last + 1):
+                item.handle.set_piece_deadline(piece, 2000)
         path = quote(Path(file.path).name)
         return f"http://127.0.0.1:{self.server.server_port}/{offer.key}/{file.index}/{path}"
 
@@ -267,6 +320,138 @@ class TorrentBackend:
             if self.current and self.current[0] == key:
                 wanted[self.current[1]] = 7
             item.handle.prioritize_files(wanted)
+            item.window = None
+
+    def _span(self, item, before, after):
+        """The pieces of the watched file around the place being played, and those of its end:
+        (first, last, first of the end, last of the file)."""
+        file = next(f for f in item.files if f.index == self.current[1])
+        offset, size = item.info.files().file_offset(file.index), item.info.piece_length()
+        first, last = offset // size, (offset + file.size - 1) // size
+        return max(first, item.at - before // size), min(last, item.at + after // size), (offset + max(0, file.size - TAIL)) // size, last
+
+    def _aim(self, key, item):
+        """Let only the stretch in front of the player be fetched. A download from the same torrent needs all of its file."""
+        with self.lock:
+            if not self.current or self.current[0] != key or key in self.saving:
+                return
+            a, b, c, d = self._span(item, 0, self.ahead)
+            held = item.handle.status().pieces or [False] * item.info.num_pieces()
+            missing = next((p for p in range(a, d + 1) if not held[p]), d)
+            item.handle.set_download_limit(TRICKLE if missing > b else 0)
+            b = min(d, max(b, missing) + max(2, self.margin // item.info.piece_length()))
+            item.window = (a, b, c, d)
+            wanted = self._wanted(item)
+            # libtorrent carries out file priorities later, and they undo this: looked at again each time
+            if any(bool(x) != bool(y) for x, y in zip(item.handle.get_piece_priorities(), wanted)):
+                item.handle.prioritize_pieces(wanted)
+
+    @staticmethod
+    def _wanted(item):
+        a, b, c, d = item.window
+        return [7 if a <= p <= b or c <= p <= d else 0 for p in range(item.info.num_pieces())]
+
+    def _keep_small(self):
+        """In the background: what is no longer watched goes at once, what was watched goes while the film plays."""
+        while not self.closed:
+            time.sleep(0.25)
+            with self.lock:
+                used = {self.opening, self.current and self.current[0], *self.saving}
+                idle = [k for k in self.torrents if k not in used]
+                key = self.current[0] if self.current else None
+                item = self.torrents.get(key)
+            for k in idle:
+                self._forget(k)
+            if item and item.info:
+                try:
+                    self._aim(key, item)
+                    self._trim(key, item)
+                except (RuntimeError, OSError, StopIteration, TypeError):       # it was just stopped or exchanged
+                    pass
+
+    def _forget(self, key):
+        """Take a torrent out, with everything it has on the drive."""
+        with self.lock:
+            if self.closed or key in self.saving or key in (self.opening, self.current and self.current[0]) or key not in self.torrents:
+                return
+            item = self.torrents.pop(key)
+            done = self.going[key] = threading.Event()
+        try:
+            self._remove(item.handle, lt.session.delete_files)
+            end = time.monotonic() + 10
+            while item.root.exists() and time.monotonic() < end:        # libtorrent closes its files a moment later
+                shutil.rmtree(item.root, ignore_errors=True)
+                time.sleep(0.05)
+        finally:
+            with self.lock:
+                self.going.pop(key, None)
+            done.set()
+
+    def _remove(self, handle, how=0):
+        if not handle.is_valid():
+            return
+        name = str(handle.info_hash())
+        gone = self.removed[name] = threading.Event()
+        self.session.remove_torrent(handle, how)
+        gone.wait(5)
+        self.removed.pop(name, None)
+
+    def _trim(self, key, item):
+        """Give back the parts already watched. libtorrent cannot forget a piece it has, and must not offer to others what
+        is no longer there: so the torrent is taken out and put in again with only the pieces that stay."""
+        with self.lock:
+            if not self.current or self.current[0] != key or key in self.saving or not item.window:
+                return
+            index = self.current[1]
+            a, b, c, d = self._span(item, self.behind, self.ahead)
+            b = max(b, item.window[1])
+        size = item.info.piece_length()
+        held = item.handle.status().pieces
+        stay = lambda p: a <= p <= b or c <= p <= d
+        if sum(1 for p, there in enumerate(held) if there and not stay(p)) * size <= self.spare:
+            return
+        storage = item.info.files()
+        offset, length = storage.file_offset(index), storage.file_size(index)
+        path = item.root / storage.file_path(index)
+        with item.busy:
+            peers = [p.ip for p in item.handle.get_peer_info()]
+            self._remove(item.handle)
+            have = [False] * item.info.num_pieces()
+            try:
+                end = time.monotonic() + 5
+                while True:
+                    try:
+                        f = open_alone(path)
+                        break
+                    except OSError:
+                        if time.monotonic() > end:
+                            raise
+                        time.sleep(0.02)
+                with f:
+                    at = 0
+                    for p, there in enumerate(held):
+                        start = p * size - offset
+                        # whole pieces of this file only, and only when really written: a wrong one would show as green blocks
+                        if there and stay(p) and start >= 0 and start + size <= length:
+                            f.seek(start)
+                            if hashlib.sha1(f.read(size)).digest() == item.info.hash_for_piece(p):
+                                have[p] = True
+                                if start > at:
+                                    punch(f, at, start)
+                                at = start + size
+                    f.truncate(length)                      # a shorter one than expected would be read through as a whole
+                    if at < length:
+                        punch(f, at, length)
+                for other in item.root.rglob("*"):          # an episode watched before, and libtorrent's odds and ends
+                    if other.is_file() and other != path:
+                        other.unlink(missing_ok=True)
+            except OSError:
+                pass                                        # tried again when more has gathered
+            finally:
+                with self.lock:
+                    if not self.closed:
+                        item.handle = self._add(item.magnet, item.root, item.info, have, peers, index, self._wanted(item))
+                        item.handle.set_sequential_download(True)
 
     def save(self, stream, pick, begin, tell, dropped):
         """Copy a whole video out of a torrent while it arrives. pick(videos) chooses it; begin(suffix, size) opens the file;
@@ -274,7 +459,6 @@ class TorrentBackend:
         key = self._key(stream, self._magnet(stream))
         me = {"index": None}
         with self.lock:
-            fresh = key not in self.torrents and not (self.root / re.sub(r"[^a-zA-Z0-9_-]", "_", key)).exists()
             self.saving.setdefault(key, []).append(me)
         try:
             offer = self.prepare(stream, dropped=dropped, watch=False)
@@ -282,7 +466,8 @@ class TorrentBackend:
             if not videos:
                 raise ValueError("There is no video in this torrent.")
             file, item = pick(videos), self.torrents[key]
-            have = item.handle.file_progress()[file.index]
+            with item.busy:                                 # a trim that had begun ends first; none begins during a download
+                have = item.handle.file_progress()[file.index]
             if shutil.disk_usage(self.root).free < file.size - have + 50 * 1024 ** 2:
                 raise OSError("Not enough room on the drive with the app's data, where a torrent is gathered first.")
             me["index"] = file.index
@@ -308,22 +493,9 @@ class TorrentBackend:
                 self.saving[key].remove(me)
                 if not self.saving[key]:
                     del self.saving[key]
-                self._let_go(key, fresh)
-
-    def _let_go(self, key, fresh):
-        """A download ended. fresh: the torrent was here only for it, and what it gathered would lie on the drive twice."""
-        item = self.torrents.get(key)
-        if self.closed or not item or not item.handle.is_valid():
-            return
-        if item.info:
-            self._prioritize(key, item)
-        if key in self.saving or key in (self.opening, self.current and self.current[0]):
-            return
-        if fresh:
-            del self.torrents[key]
-            self.session.remove_torrent(item.handle, lt.session.delete_files)
-        else:
-            item.handle.pause()
+                item = self.torrents.get(key)
+                if item and item.info and item.handle.is_valid() and not self.closed:
+                    self._prioritize(key, item)             # what nobody watches either is soon deleted by the keeper
 
     @staticmethod
     def _range(handler, size):
@@ -358,6 +530,8 @@ class TorrentBackend:
                     for read in waiting:
                         read[1] = data
                         read[0].set()
+                elif isinstance(alert, lt.torrent_removed_alert) and (gone := self.removed.get(str(alert.info_hash))):
+                    gone.set()
 
     def _look(self):
         """How the torrent in use is doing. When nobody sends anything for a while, trackers and DHT are asked again."""
@@ -369,14 +543,18 @@ class TorrentBackend:
             return
         try:
             s = item.handle.status()
-            self.facts = {"peers": s.num_peers, "seeds": s.num_seeds, "rate": s.download_payload_rate, "done": s.progress}
+            done = s.progress
+            if self.current and item.info:                  # of the whole film, not of the stretch wanted now
+                file = next(f for f in item.files if f.index == self.current[1])
+                done = item.handle.file_progress()[file.index] / file.size
+            self.facts = {"peers": s.num_peers, "seeds": s.num_seeds, "rate": s.download_payload_rate, "done": done}
             now = time.monotonic()
             if s.num_peers or s.progress >= 1 or s.is_finished:
                 self.lonely = now
             elif now - self.lonely > 12:
                 self.lonely = now
                 self._call(item)
-        except RuntimeError:                                # it was just removed
+        except (RuntimeError, StopIteration, TypeError):     # it was just removed
             self.facts = {}
 
     @staticmethod
@@ -393,7 +571,8 @@ class TorrentBackend:
 
     def _want(self, item, piece, last):
         """This piece first, then the ones after it in playing order."""
-        ahead = max(4, AHEAD // item.info.piece_length())
+        item.at = piece
+        ahead = max(4, min(AHEAD, self.ahead) // item.info.piece_length())
         for n, p in enumerate(range(piece, min(last, piece + ahead) + 1)):
             if not item.handle.have_piece(p):
                 item.handle.set_piece_deadline(p, 500 + 250 * n)
@@ -411,27 +590,34 @@ class TorrentBackend:
         written there, and reading too early gives zeros, which the player shows as green blocks.
         gone() tells that nobody waits any more. last: the file's last piece, to ask for it and the next ones at once; None
         for a download, which takes them as they come."""
-        key = (str(item.handle.info_hash()), piece)
+        key = (str(item.info.info_hash()), piece)
         end, asked = time.monotonic() + timeout, 0.0 if last is not None else time.monotonic()
-        read = None
+        read, sent = None, 0.0
         while time.monotonic() < end and not self.closed and not gone():
-            if not item.handle.have_piece(piece):
-                if last is None:
-                    if time.monotonic() - asked > 60:       # nothing for a minute: look for more people
-                        self._call(item)
+            try:
+                if not item.handle.have_piece(piece):
+                    read = None
+                    item.handle.set_download_limit(0)
+                    if last is None:
+                        if time.monotonic() - asked > 60:   # nothing for a minute: look for more people
+                            self._call(item)
+                            asked = time.monotonic()
+                        time.sleep(0.1)
+                        continue
+                    if time.monotonic() - asked > 1:        # again and again: a seek elsewhere clears the deadlines
+                        self._want(item, piece, last)
                         asked = time.monotonic()
-                    time.sleep(0.1)
+                    time.sleep(0.03)
                     continue
-                if time.monotonic() - asked > 1:            # again and again: a seek elsewhere clears the deadlines
-                    self._want(item, piece, last)
-                    asked = time.monotonic()
-                time.sleep(0.03)
+                if read is None or time.monotonic() - sent > 5:     # an answer is lost when the torrent is trimmed meanwhile
+                    read, sent = [threading.Event(), None], time.monotonic()
+                    with self.lock:
+                        self.reads.setdefault(key, []).append(read)
+                    item.handle.read_piece(piece)
+            except RuntimeError:                            # the handle is being exchanged
+                read = None
+                time.sleep(0.05)
                 continue
-            if read is None:
-                read = [threading.Event(), None]
-                with self.lock:
-                    self.reads.setdefault(key, []).append(read)
-                item.handle.read_piece(piece)
             if read[0].wait(0.2):
                 if read[1] is not None:
                     return read[1]
@@ -466,7 +652,9 @@ class TorrentBackend:
         last = (offset + size - 1) // piece_size
         data, gone = None, lambda: self._gone(handler.connection)
         if not head:
-            item.handle.clear_piece_deadlines()             # what was wanted before a seek can wait
+            item.at = at // piece_size
+            with suppress(RuntimeError):
+                item.handle.clear_piece_deadlines()         # what was wanted before a seek can wait
             data = self._piece(item, at // piece_size, last, gone)
             if data is None:
                 return handler.send_error(504, "Timed out waiting for torrent data")
@@ -488,7 +676,8 @@ class TorrentBackend:
                 at += len(chunk)
                 if at >= stop or not chunk:
                     return
-                self._want(item, at // piece_size, last)
+                with suppress(RuntimeError):
+                    self._want(item, at // piece_size, last)
                 data = self._piece(item, at // piece_size, last, gone)
         except (BrokenPipeError, ConnectionError, OSError):
             return
@@ -508,6 +697,18 @@ class TorrentBackend:
         self.pause_current()
         self.server.shutdown()
         self.server.server_close()
+        self.keeper.join(6)
+        with self.lock:
+            for item in self.torrents.values():
+                if item.handle.is_valid():
+                    self.session.remove_torrent(item.handle, lt.session.delete_files)
+            self.torrents.clear()
         self.alerts.join(1)
         self.session.pause()
+        end = time.monotonic() + 3
+        while time.monotonic() < end:                       # until libtorrent has closed its files
+            clear_out(self.root)
+            if not any(self.root.iterdir()):
+                break
+            time.sleep(0.05)
 

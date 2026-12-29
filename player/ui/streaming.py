@@ -121,6 +121,7 @@ class StreamingPage(QWidget):
         self.installed, self.unreachable = [], []
         self.section, self.meta, self.videos, self.stream_rows = "movie", None, [], []
         self.torrent_backend, self.making = None, threading.Lock()
+        self.torrent_pool.submit(self._clear_torrents)
         self.browse_token = self.stream_token = 0
         self.jobs, self.seen, self.fetching = [], set(), False         # the lists on screen: where each goes on
         self.waiting = 0                # add-ons that have not answered yet about sources
@@ -1138,8 +1139,15 @@ class StreamingPage(QWidget):
         with self.making:
             if self.torrent_backend is None and not self.closed:
                 from ..torrent import TorrentBackend
-                self.torrent_backend = TorrentBackend(limit_gb=self.ctx.lib.get("torrent_cache_gb"))
+                self.torrent_backend = TorrentBackend()
         return self.torrent_backend
+
+    def _clear_torrents(self):
+        """At the start: what is left of streams when the app or the PC went down in the middle of one."""
+        from ..torrent import DATA, clear_out
+        with self.making:
+            if self.torrent_backend is None:
+                clear_out(DATA / "torrents")
 
     def open_torrent(self, stream, info):
         info = {k: v for k, v in info.items() if k not in ("url", "torrent", "torrent_file")}

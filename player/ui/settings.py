@@ -72,8 +72,6 @@ class SettingsPage(QScrollArea):
                     (("cp1250", "Latin (čćžšđ)"), ("cp1251", "Cyrillic"), ("cp1252", "Western European")))
 
         c = self.card("Streaming")
-        self.choice(c, "Streamed torrents may keep on this PC", "torrent_cache_gb",
-                    ((5, "5 GB"), (20, "20 GB"), (50, "50 GB"), (100, "100 GB"), (0, "No limit")), lambda: None)
         where = label(self.lib.get("download_folder") or "Asked at the first download", muted=True)
         self.ctx.saving.moved.connect(where.setText)
         c.addWidget(row(label("Downloads are saved in"), None, where, button("Change…", self.ctx.saving.choose)))
