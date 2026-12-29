@@ -1,6 +1,7 @@
 """Ties the queue, the engine and the library together. The UI calls these methods and listens to the signals."""
 
 import os
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -15,6 +16,7 @@ class Control(QObject):
     queue_changed = Signal()
     state_changed = Signal()            # paused, length, tracks, modes, volume
     notice = Signal(str)                # something to tell the user
+    finished = Signal()                 # the last file of the queue played to its end
 
     def __init__(self, engine, library):
         super().__init__()
@@ -105,8 +107,9 @@ class Control(QObject):
             start = self.lib.position(it.path) if self.lib.get("resume") else 0
         self.tracks, self.duration = [], 0.0
         try:
-            self.entry = self.engine.play(it.path, start, paused)
-        except OSError:
+            p = urlsplit(str(it.path))
+            self.entry = self.engine.play_url(it.path, start, paused) if p.scheme in ("http", "https") else self.engine.play(it.path, start, paused)
+        except (OSError, ValueError, RuntimeError):
             return self._failed()
         self.entries = {self.entry: it.uid}
         self.active = True
@@ -118,12 +121,15 @@ class Control(QObject):
         it, now = self.queue.peek(), self.queue.current
         if not self.active or not now:
             return
-        path = it.path if it and not is_video(it.path) and not is_video(now.path) else None
+        current_remote = urlsplit(str(now.path)).scheme in ("http", "https")
+        next_remote = bool(it and urlsplit(str(it.path)).scheme in ("http", "https"))
+        # Keep the network allow-list unchanged while any file in the queue is playing.
+        path = it.path if it and not current_remote and not next_remote and not is_video(it.path) and not is_video(now.path) else None
         if path and self.lib.get("resume") and self.lib.position(path):
             path = None                 # it has to start in the middle: opened when its turn comes
         try:
             n = self.engine.set_next(path)
-        except OSError:
+        except (OSError, ValueError):
             n = self.engine.set_next(None)
         self.entries = {self.entry: now.uid} | ({n: it.uid} if n else {})
 
@@ -158,6 +164,7 @@ class Control(QObject):
             self._open()
         else:
             self.stop()
+            self.finished.emit()
 
     def _failed(self):
         self.failures += 1

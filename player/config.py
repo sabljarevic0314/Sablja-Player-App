@@ -17,7 +17,9 @@ DEFAULTS = {
     "theme": "Black",
     "folders": ["D:\\Muzika"],      # the music library; only ever read
     "video_folders": [],            # films and shows; only ever read
+    "addon_urls": [],               # Stremio-compatible streaming add-ons
     "scan_on_start": True,
+    "update_auto": True,            # look for a newer version once a day (installed or built app)
     "media_keys": True,             # play/pause/next keys work while another window is in front
     "resume": True,                 # continue long files where they stopped
     "restore_queue": True,

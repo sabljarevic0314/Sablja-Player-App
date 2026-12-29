@@ -2,13 +2,18 @@
 
 # Sablja Player
 
-**One player for music and video on Windows.** It replaces Winamp and VLC for files on your own PC and works
-entirely offline: no account, no tracking, no internet connection. It only reads your media files and never
-changes, moves or deletes them.
+**One player for music and video on Windows.** It replaces Winamp and VLC for files on your own PC: no account and no
+tracking. It only reads your media files and never changes, moves or deletes them. It goes online only for the Streaming
+page and to look for updates (which you can turn off).
 
 ## Start
 
-Run `dist\SabljaPlayer\SabljaPlayer.exe`. Keep the whole `SabljaPlayer` folder together; you can move it anywhere.
+Download `SabljaPlayer-Setup.exe` from the [latest release](https://github.com/sabljarevic0314/Sablja-Player-App/releases/latest)
+and run it. It installs for your user, without admin rights. Windows may warn that the publisher is unknown, because the
+installer is not signed.
+
+**Updates**: the installed app looks once a day, asks, downloads the new setup, checks it and installs it over the old one.
+Your library and settings stay. **Settings → Updates** has a manual check.
 
 The first start reads the tags of everything in `D:\Muzika` (about 40 seconds for 3,700 songs). After that only new and
 changed files are read. Other folders: **Settings → Music folders**.
@@ -30,6 +35,12 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
 - **Resume**: videos, and audio longer than 20 minutes, continue where they stopped. The last queue comes back, paused.
 - **Drag and drop**: files and folders play at once; on the Queue page or an open playlist they are added.
 - **Media keys** work while another window is in front.
+- **Streaming**: Movies, Series and Anime as poster walls with search, genres, episode lists and sources, from
+  Stremio-compatible add-ons (Add-ons tab; paste a manifest, configure-page or `stremio://` link). Cinemeta fills Movies and
+  Series, Anime Kitsu fills Anime; Torrentio has no catalog, only sources. Direct HTTP/HTTPS sources play in the player.
+  Torrent results are listed but cannot be played.
+- **Player**: opens by itself when you play a stream, with -10s / +10s buttons, an episode list with Previous and Next, the next
+  episode at the end of one, and subtitles (in the file, from a file, or from the OpenSubtitles add-on).
 
 Formats: MP3, FLAC, M4A/AAC, OGG, Opus, WAV, WMA, APE, WavPack and more; MKV, MP4, AVI, MOV, WebM, WMV, MPEG, TS, FLV and more,
 with H.264, H.265, AV1, VP9 and older codecs.
@@ -60,12 +71,12 @@ folder resets the app; your media is not touched.
 ## Engine and licences
 
 Playback is **[mpv](https://mpv.io) as a library (libmpv 0.36)** with **FFmpeg 6.0**, in `engine\libmpv-2.dll`. This is the LGPL
-build made by the media_kit project, under **LGPL 2.1 or later**. The app tells it to open local files only, even when a file
-points to an internet address; a test checks that.
+build made by the media_kit project, under **LGPL 2.1 or later**. Local playback stays restricted to local files, including
+when a local playlist points at an internet address. Direct HTTP(S) playback is enabled only after the user selects a stream
+from the Streaming page.
 
-The rest: Qt through PySide6 (LGPL 3), python-mpv (LGPL 2.1 or later) and Mutagen for tags (GPL 2 or later). The licence texts are
-in `licenses`. The app's own code is under [LICENSE](LICENSE), for personal use; Mutagen's licence would have to be
-considered before giving the program to others.
+The rest: Qt through PySide6 (LGPL 3), python-mpv (LGPL 2.1 or later) and TinyTag for tags (MIT). The licence texts are
+in `licenses`. The app's own code is under [LICENSE](LICENSE), for personal use.
 
 To update the engine, put a newer 64-bit `libmpv-2.dll` in `engine`, run the tests and build again.
 
@@ -85,4 +96,6 @@ python -m venv .venv
 Tests: `.\tools\test.ps1`. They play the short clips in `tests\clips` for real, with sound and picture sent nowhere.
 
 Build: `.\build.ps1` makes the folder `dist\SabljaPlayer`. It is a folder and not a single exe, so nothing is unpacked into
-Temp when the app starts.
+Temp when the app starts. `.\installer\make_setup.ps1` then makes `dist\SabljaPlayer-Setup.exe` (needs NSIS).
+
+To release: raise `__version__`, build both, and publish a GitHub release tagged `v<version>` with `SabljaPlayer-Setup.exe`.

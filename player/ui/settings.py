@@ -80,11 +80,19 @@ class SettingsPage(QScrollArea):
         grid.setColumnStretch(1, 1)
         c.addLayout(grid)
 
+        c = self.card("Updates")
+        self.check(c, "Look for a newer version once a day", "update_auto")
+        u = self.ctx.updates
+        said = label(u.status, muted=True, wrap=True)
+        u.said.connect(said.setText)
+        c.addWidget(row(button("Check now", lambda: u.check(True), icon_name="refresh"), None))
+        c.addWidget(said)
+
         e = self.ctx.engine
         c = self.card("About")
-        c.addWidget(label(f"Sablja Player {__version__}. Works offline: no account, no tracking, no internet connection.", wrap=True))
+        c.addWidget(label(f"Sablja Player {__version__}. The local library works offline. Streaming add-ons connect to their configured servers.", wrap=True))
         c.addWidget(label(f"Playback: {e.value('mpv-version', 'mpv')} (libmpv) with FFmpeg {e.value('ffmpeg-version', '')}, both LGPL 2.1 or later. "
-                          "Window: Qt with PySide6, LGPL 3. Tags: Mutagen, GPL 2 or later.", muted=True, wrap=True))
+                          "Window: Qt with PySide6, LGPL 3. Tags: TinyTag, MIT.", muted=True, wrap=True))
         self.lay.addStretch()
         self.setWidget(body)
 

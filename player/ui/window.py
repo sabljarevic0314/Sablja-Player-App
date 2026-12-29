@@ -2,6 +2,7 @@
 
 import base64
 import os
+import sys
 import threading
 import time
 
@@ -14,16 +15,19 @@ from .. import media, winapi
 from ..config import APP_NAME, ASSETS
 from ..control import Control
 from ..engine import Engine
+from ..library import Track
 from . import theme
 from .core import Bridge, Covers, plural
 from .lists import PlaylistsPage, QueuePage
 from .music import MusicPage
 from .playing import Bar, PlayingPage, tracks_menu
 from .settings import SettingsPage
+from .streaming import StreamingPage
+from .updates import Updates
 from .videos import VideosPage
 
 PAGES = (("music", "Music", "music"), ("playing", "Playing", "now"), ("queue", "Queue", "queue"), ("playlists", "Playlists", "playlist"),
-         ("videos", "Videos", "video"), ("settings", "Settings", "settings"))
+         ("videos", "Videos", "video"), ("streaming", "Streaming", "globe"), ("settings", "Settings", "settings"))
 K, MOD = Qt.Key, Qt.KeyboardModifier
 
 
@@ -42,6 +46,7 @@ class Window(QMainWindow):
         self.last_open = 0.0
         self.was_video = False
         self.track = None
+        self.stream = None               # what was started from the Streaming page
 
         self.root = QWidget()
         self.setCentralWidget(self.root)
@@ -50,12 +55,14 @@ class Window(QMainWindow):
         self.outer.setSpacing(0)
         self.engine = Engine(None, **engine_options)        # its window is set once the page exists
         self.control = Control(self.engine, library)
+        self.updates = Updates(self)
         self._build()
 
         c = self.control
         c.track_changed.connect(self._track)
         c.state_changed.connect(self._state)
         c.notice.connect(self.toast)
+        c.finished.connect(self._finished)
         self.keys = winapi.MediaKeys(self.bridge, self._media_key)
         self.media_keys()
         QApplication.instance().installEventFilter(self)
@@ -65,6 +72,8 @@ class Window(QMainWindow):
             self.restoreGeometry(QByteArray(base64.b64decode(g)))
         if library.get("scan_on_start"):
             QTimer.singleShot(300, self.scan)
+        if getattr(sys, "frozen", False):
+            QTimer.singleShot(4000, self.updates.check)
 
     # ---- layout
     def _build(self):
@@ -89,7 +98,7 @@ class Window(QMainWindow):
             side.addWidget(b)
             self.nav_buttons[key] = b
         self.pages = {"music": MusicPage(self), "playing": PlayingPage(self), "queue": QueuePage(self), "playlists": PlaylistsPage(self),
-                      "videos": VideosPage(self), "settings": SettingsPage(self)}
+                      "videos": VideosPage(self), "streaming": StreamingPage(self), "settings": SettingsPage(self)}
         self.stack = QStackedWidget()
         for p in self.pages.values():
             self.stack.addWidget(p)
@@ -156,8 +165,49 @@ class Window(QMainWindow):
         """The Track that plays, or None."""
         p = self.control.path if self.control.active else None
         if p != (self.track.path if self.track else None):
-            self.track = self.lib.tracks([p])[0] if p else None
+            s = self.streamed()
+            if s:
+                episode = s["episodes"][s["index"]]["label"] if s["index"] >= 0 else ""
+                self.track = Track(p, f"{s['name']}  ·  {episode}" if episode else s["name"])
+            else:
+                self.track = self.lib.tracks([p])[0] if p else None
         return self.track
+
+    # ---- streams and episodes
+    def streamed(self):
+        """The story of the stream that plays, or None."""
+        s = self.stream
+        return s if s and self.control.active and self.control.path == s["url"] else None
+
+    def play_stream(self, info):
+        self.stream, self.track = info, None
+        self.go("playing")
+        self.control.play_paths([info["url"]])
+
+    def episodes(self):
+        """(labels, the one that plays, play another) for a series on screen, else None."""
+        s, c = self.streamed(), self.control
+        if s:
+            if s["index"] < 0:
+                return None
+            return [e["label"] for e in s["episodes"]], s["index"], lambda i: self.pages["streaming"].play_episode(s, i)
+        items = c.queue.items
+        if c.video and len(items) > 1 and c.queue.current in items:
+            return ([os.path.splitext(os.path.basename(x.path))[0] for x in items], items.index(c.queue.current),
+                    lambda i: c.play_uid(items[i].uid))
+        return None
+
+    def step(self, by):
+        """Previous and Next: the episode of a streamed series, else the queue."""
+        s = self.streamed()
+        if s and s["index"] >= 0:
+            return self.pages["streaming"].play_episode(s, s["index"] + by)
+        (self.control.next if by > 0 else self.control.prev)()
+
+    def _finished(self):
+        s = self.stream
+        if s and 0 <= s["index"] < len(s["episodes"]) - 1 and self.control.path == s["url"]:
+            self.pages["streaming"].play_episode(s, s["index"] + 1)
 
     def _track(self):
         t = self.current()
@@ -295,6 +345,8 @@ class Window(QMainWindow):
         self.keys.start() if self.lib.get("media_keys") else self.keys.stop()
 
     def _media_key(self, what):
+        if what in ("next", "prev"):
+            return self.step(1 if what == "next" else -1)
         getattr(self.control, what)()
 
     def _volume(self, step):
@@ -316,8 +368,8 @@ class Window(QMainWindow):
         """True when the key was used."""
         c, w = self.control, QApplication.focusWidget()
         plain, ctrl = mod == MOD.NoModifier, mod == MOD.ControlModifier
-        media_key = {K.Key_MediaTogglePlayPause: c.toggle, K.Key_MediaPlay: c.toggle, K.Key_MediaPause: c.toggle, K.Key_MediaNext: c.next,
-                     K.Key_MediaPrevious: c.prev, K.Key_MediaStop: c.stop}.get(k)
+        media_key = {K.Key_MediaTogglePlayPause: c.toggle, K.Key_MediaPlay: c.toggle, K.Key_MediaPause: c.toggle, K.Key_MediaNext: lambda: self.step(1),
+                     K.Key_MediaPrevious: lambda: self.step(-1), K.Key_MediaStop: c.stop}.get(k)
         if media_key:
             media_key()
             return True
@@ -338,7 +390,7 @@ class Window(QMainWindow):
                 return True
             return False
         if ctrl:
-            act = {K.Key_Right: c.next, K.Key_Left: c.prev, K.Key_Up: lambda: self._volume(5), K.Key_Down: lambda: self._volume(-5)}.get(k)
+            act = {K.Key_Right: lambda: self.step(1), K.Key_Left: lambda: self.step(-1), K.Key_Up: lambda: self._volume(5), K.Key_Down: lambda: self._volume(-5)}.get(k)
         elif mod == MOD.ShiftModifier:
             act = {K.Key_Right: lambda: c.seek(60, True), K.Key_Left: lambda: c.seek(-60, True)}.get(k)
         elif mod == MOD.AltModifier and k == K.Key_Left:
@@ -346,7 +398,8 @@ class Window(QMainWindow):
         elif plain:
             if k == K.Key_Space and isinstance(w, QAbstractButton):
                 return False                                # reached with Tab: the space bar presses it
-            grid = w in (self.pages["music"].grid, self.pages["videos"].grid) or isinstance(w, QComboBox)
+            grid = w in (self.pages["music"].grid, self.pages["videos"].grid,
+                        self.pages["streaming"].grid) or isinstance(w, QComboBox)
             act = {
                 K.Key_Space: c.toggle, K.Key_M: lambda: c.set_muted(not c.muted), K.Key_S: lambda: c.set_shuffle(not c.queue.shuffle),
                 K.Key_R: c.cycle_repeat, K.Key_F: self.toggle_full, K.Key_Escape: self.toggle_full if self.isFullScreen() else None,
@@ -385,6 +438,7 @@ class Window(QMainWindow):
             self.bar.hide()
             self.showFullScreen()
         self.bar.refresh()
+        self.pages["playing"].refresh()
 
     def _mouse_moved(self):
         if self.isFullScreen():
@@ -423,6 +477,7 @@ class Window(QMainWindow):
         if self.scanner:
             self.scanner.join(10)
         self.engine.close()
+        self.pages["streaming"].close()
         self.covers.close()
         self.lib.close()
         QApplication.instance().removeEventFilter(self)

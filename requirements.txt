@@ -1,4 +1,4 @@
 # Sablja Player - run from source with:   pip install -r requirements.txt   then   python main.py
 PySide6-Essentials==6.12.1   # the window (Qt)
 mpv==1.0.8                   # Python binding for engine\libmpv-2.dll
-mutagen==1.48.1              # reads tags and covers
+tinytag==2.3.4               # reads tags and covers

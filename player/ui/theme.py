@@ -18,7 +18,7 @@ ICONS = dict(play="\ue768", pause="\ue769", prev="\ue892", next="\ue893", shuffl
              volume="\ue767", mute="\ue74f", full="\ue740", window="\ue73f", search="\ue721", folder="\ue8b7", artist="\ue77b",
              album="\ue93c", song="\uec4f", playlist="\ue90b", settings="\ue713", video="\ue714", queue="\uea37", tracks="\ued1f",
              add="\ue710", delete="\ue74d", back="\ue72b", refresh="\ue72c", open="\ue8e5", music="\uec4f", stop="\ue71a", now="\ue7f4",
-             history="\ue81c", up="\ue74a", edit="\ue70f", export="\ue74e")
+             history="\ue81c", up="\ue74a", edit="\ue70f", export="\ue74e", globe="\ue774")
 
 
 def icon_font(px):

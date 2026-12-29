@@ -4,3 +4,4 @@ pyinstaller==6.22.3
 pillow          # tools\make_icon.py, tools\make_marks.py
 av              # tools\make_clips.py
 numpy           # tools\make_clips.py
+mutagen==1.48.1              # the tests write tags with it; not part of the app

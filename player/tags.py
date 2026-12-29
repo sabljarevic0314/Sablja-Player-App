@@ -1,48 +1,17 @@
-"""Tags and cover art, read with mutagen. Nothing here writes to a media file."""
+"""Tags and cover art, read with TinyTag. Nothing here writes to a media file."""
 
 import os
 import re
 
-import mutagen
+from tinytag import TinyTag
 
 from .media import is_video
 
 VARIOUS = {"various artists", "various", "va", "razni izvođači", "razni"}
 _NUM = re.compile(r"\d+")
 _LEAD = re.compile(r"^\s*(\d{1,3})\s*[-._)]\s*(.+)$")
-# one name -> the keys used by ID3, Vorbis comments, MP4, ASF and APE
-KEYS = {
-    "title": ("TIT2", "title", "\xa9nam", "Title"),
-    "artist": ("TPE1", "artist", "\xa9ART", "Author", "Artist"),
-    "albumartist": ("TPE2", "albumartist", "aART", "WM/AlbumArtist", "Album Artist"),
-    "album": ("TALB", "album", "\xa9alb", "WM/AlbumTitle", "Album"),
-    "track": ("TRCK", "tracknumber", "trkn", "WM/TrackNumber", "Track"),
-    "disc": ("TPOS", "discnumber", "disk", "WM/PartOfSet", "Disc"),
-    "year": ("TDRC", "date", "\xa9day", "WM/Year", "Year"),
-    "genre": ("TCON", "genre", "\xa9gen", "WM/Genre", "Genre"),
-}
-
-
-def _text(tags, keys):
-    for k in keys:
-        try:
-            v = tags.get(k)
-        except (KeyError, ValueError):          # Vorbis comments refuse some key names
-            continue
-        if v is None:
-            continue
-        v = getattr(v, "text", v)
-        if isinstance(v, (list, tuple)):
-            v = v[0] if v else ""
-        if isinstance(v, (list, tuple)):        # MP4 track numbers: (3, 12)
-            v = v[0]
-        if s := str(v).replace("\0", "").strip():
-            return s
-    return ""
-
-
-def _num(text):
-    m = _NUM.search(text)
+def _num(value):
+    m = _NUM.search(str(value or ""))
     return int(m.group()) if m else 0
 
 
@@ -57,17 +26,16 @@ def read(path):
     """Tags of one file; whatever is missing or broken falls back to the file name."""
     t = {"title": "", "artist": "", "albumartist": "", "album": "", "track": 0, "disc": 0, "year": 0, "genre": "", "duration": 0.0}
     try:
-        f = mutagen.File(path)
-    except Exception:                           # damaged tags: still playable
+        f = TinyTag.get(path)
+    except Exception:                           # damaged tags or a format it does not know: still playable
         f = None
     if f is not None:
-        t["duration"] = float(getattr(f.info, "length", 0) or 0)
-        if f.tags:
-            for name, keys in KEYS.items():
-                t[name] = _text(f.tags, keys)
-            t["track"], t["disc"] = _num(t["track"]), _num(t["disc"])
-            m = re.search(r"\d{4}", t["year"])
-            t["year"] = int(m.group()) if m else 0
+        t["duration"] = float(f.duration or 0)
+        for name in ("title", "artist", "albumartist", "album", "genre"):
+            t[name] = str(getattr(f, name) or "").replace("\0", "").strip()
+        t["track"], t["disc"] = _num(f.track), _num(f.disc)
+        year = re.search(r"\d{4}", str(f.year or ""))
+        t["year"] = int(year.group()) if year else 0
     guess = from_path(path)
     t["title"] = t["title"] or guess["title"]
     t["track"] = t["track"] or guess["track"]
@@ -80,9 +48,8 @@ def cover(path):
     """The cover's bytes: from the file itself, else a picture next to it. None when there is none."""
     if not is_video(path):
         try:
-            f = mutagen.File(path)
-            if data := _embedded(f):
-                return data
+            if image := TinyTag.get(path, image=True).images.any:
+                return image.data
         except Exception:
             pass
     folder = os.path.dirname(path)
@@ -98,23 +65,4 @@ def cover(path):
                         return fh.read()
                 except OSError:
                     return None
-    return None
-
-
-def _embedded(f):
-    if f is None:
-        return None
-    if getattr(f, "pictures", None):            # FLAC
-        return f.pictures[0].data
-    tags = f.tags
-    if not tags:
-        return None
-    if hasattr(tags, "getall") and (pics := tags.getall("APIC")):
-        return pics[0].data
-    if "covr" in tags and tags["covr"]:
-        return bytes(tags["covr"][0])
-    if "metadata_block_picture" in tags:        # Ogg / Opus
-        import base64
-        from mutagen.flac import Picture
-        return Picture(base64.b64decode(tags["metadata_block_picture"][0])).data
     return None

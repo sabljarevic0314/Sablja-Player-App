@@ -1,7 +1,8 @@
-"""The playback engine: libmpv, asked to play local files only. Its events arrive on mpv's thread, wait in a deque, and
-leave as Qt signals once a bare "wake" signal has made the UI's thread fetch them."""
+"""The playback engine: local files by default, with explicit HTTP(S) playback for selected add-on streams. Its events
+arrive on mpv's thread, wait in a deque, and leave as Qt signals once a bare "wake" signal reaches the UI thread."""
 
 import os
+from urllib.parse import urlsplit
 from collections import deque
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -18,6 +19,7 @@ LOCAL_ONLY = {
     "demuxer_lavf_o": "protocol_whitelist=[file,crypto,data,subfile,concat]",
     "stream_lavf_o": "protocol_whitelist=[file,crypto,data,subfile,concat]",
 }
+REMOTE_PROTOCOLS = "protocol_whitelist=[file,http,https,tcp,tls,crypto,data,subfile,concat]"
 
 
 class Engine(QObject):
@@ -77,9 +79,16 @@ class Engine(QObject):
             name, *args = self.events.popleft()
             getattr(self, name).emit(*args)
 
-    def _load(self, path, mode, start=0):
-        if not os.path.isfile(path):
-            raise FileNotFoundError(path)
+    def _load(self, path, mode, start=0, remote=False):
+        if remote:
+            # Remote playback is entered only through an explicit HTTP(S) stream result.
+            self.mpv._set_property("demuxer-lavf-o", REMOTE_PROTOCOLS)
+            self.mpv._set_property("stream-lavf-o", REMOTE_PROTOCOLS)
+        else:
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+            self.mpv._set_property("demuxer-lavf-o", LOCAL_ONLY["demuxer_lavf_o"])
+            self.mpv._set_property("stream-lavf-o", LOCAL_ONLY["stream_lavf_o"])
         opts = f"start={start:.2f}" if start else ""
         args = ["loadfile", path, mode, *([-1] if self.mpv.mpv_version_tuple >= (0, 38, 0) else []), opts]
         return self.mpv.command(*args)["playlist_entry_id"]
@@ -88,6 +97,14 @@ class Engine(QObject):
         """Open a file at once. Returns its entry id."""
         self.mpv.pause = paused
         return self._load(path, "replace", start)
+
+    def play_url(self, url, start=0, paused=False):
+        """Open a direct HTTP(S) stream returned by an installed add-on."""
+        parsed = urlsplit(str(url))
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.username or parsed.password:
+            raise ValueError("Only direct HTTP and HTTPS streams can be opened")
+        self.mpv.pause = paused
+        return self._load(url, "replace", start, remote=True)
 
     def set_next(self, path):
         """The file that follows the current one without a gap; None for nothing. Returns its entry id."""

@@ -19,7 +19,7 @@ VSVersionInfo(ffi=FixedFileInfo(filevers=($v), prodvers=($v)), kids=[
 & $py -m PyInstaller main.py --noconfirm --clean --onedir --windowed --log-level WARN --name SabljaPlayer `
     --icon "$PWD\assets\icon.ico" --version-file "$PWD\build\version.txt" --specpath build --workpath build\work --distpath dist `
     --add-data "$PWD\assets;assets" --add-data "$PWD\licenses;licenses" --add-binary "$PWD\engine\libmpv-2.dll;engine" `
-    --exclude-module tkinter --exclude-module PIL --exclude-module numpy --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick
+    --exclude-module mutagen --exclude-module tkinter --exclude-module PIL --exclude-module numpy --exclude-module PySide6.QtQml --exclude-module PySide6.QtQuick
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed ($LASTEXITCODE)" }
 
 # parts of Qt the app does not use

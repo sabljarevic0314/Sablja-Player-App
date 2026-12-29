@@ -4,11 +4,14 @@ import os
 
 from PySide6.QtCore import QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QApplication, QFileDialog, QGridLayout, QHBoxLayout, QMenu, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QMenu, QStackedWidget, QToolButton,
+                               QVBoxLayout, QWidget)
 
-from ..control import track_name
+from .. import addons
+from ..config import DATA
+from ..control import LANGUAGES, track_name
 from ..media import SUBS, clock
-from .core import Elided, Slider, label, row, set_icon, tool
+from .core import Elided, Slider, button, label, row, set_icon, tool
 from .music import draw_cover
 from .theme import P, icon
 from .tracks import describe
@@ -80,10 +83,11 @@ class Art(QWidget):
         draw_cover(p, box, pm, self.icon, 18 if self.big else 8)
 
 
-class PlayingPage(QStackedWidget):
+class PlayingPage(QWidget):
     def __init__(self, ctx):
         super().__init__(objectName="page")
         self.ctx = ctx
+        self.stack = QStackedWidget()
         self.screen = Screen()
         self.art = Art(ctx.covers, 0, big=True)
         self.title, self.line = label(name="title", wrap=True), label(muted=True, wrap=True)
@@ -96,18 +100,60 @@ class PlayingPage(QStackedWidget):
         lay.addSpacing(14)
         lay.addWidget(self.title)
         lay.addWidget(self.line)
-        self.addWidget(self.song)
-        self.addWidget(self.screen)
+        self.stack.addWidget(self.song)
+        self.stack.addWidget(self.screen)
+        self.episodes = QComboBox()
+        self.episodes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.episodes.setMinimumWidth(320)
+        self.episodes.activated.connect(self._pick)
+        self.play_episode = None
+        self.subtitles = button("Subtitles", self._subtitles, icon_name="tracks")
+        self.browse = button("Back to title", lambda: ctx.go("streaming"), icon_name="back")
+        self.strip = row(self.browse, None, self.episodes, self.subtitles, spacing=8)
+        self.strip.layout().setContentsMargins(16, 8, 16, 8)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.stack, 1)
+        lay.addWidget(self.strip)
+
+    def _pick(self, i):
+        if self.play_episode:
+            self.play_episode(i)
+
+    def _subtitles(self):
+        m = tracks_menu(self.ctx)
+        m.exec(self.subtitles.mapToGlobal(QPoint(0, -m.sizeHint().height())))
 
     def refresh(self):
         c = self.ctx.control
-        self.setCurrentWidget(self.screen if c.video else self.song)
+        self.stack.setCurrentWidget(self.screen if c.video else self.song)
+        found = self.ctx.episodes()
+        self.play_episode = found[2] if found else None
+        if found:
+            labels, index, _ = found
+            if labels != [self.episodes.itemText(i) for i in range(self.episodes.count())]:
+                self.episodes.clear()
+                self.episodes.addItems(labels)
+            self.episodes.setCurrentIndex(index)
+        self.episodes.setVisible(bool(found))
+        self.subtitles.setVisible(c.video)
+        self.browse.setVisible(bool(self.ctx.streamed()))
+        self.strip.setVisible(not self.ctx.isFullScreen() and (c.video or bool(self.ctx.streamed())))
         if not c.video:
             t = self.ctx.current()
             title, line = describe(t) if t else ("Nothing is playing", "Play something from Music, or drop a file on the window.")
             self.title.setText(title)
             self.line.setText(line)
             self.art.put(t.path if t else None)
+
+
+def jump(control, seconds):
+    b = QToolButton(text=f"{seconds:+d}s", toolTip=f"{'Forward' if seconds > 0 else 'Back'} {abs(seconds)} seconds")
+    b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.clicked.connect(lambda: control.seek(seconds, True))
+    return b
 
 
 class Bar(QWidget):
@@ -141,8 +187,8 @@ class Bar(QWidget):
         self.repeat = tool("repeat", "Repeat (R)", c.cycle_repeat, 16)
         self.play = tool("play", "Play / pause (Space)", c.toggle, 20)
         self.play.setObjectName("play")
-        buttons = row(None, self.shuffle, tool("prev", "Previous (Ctrl+Left)", c.prev), self.play,
-                      tool("next", "Next (Ctrl+Right)", c.next), self.repeat, None, spacing=6)
+        buttons = row(None, self.shuffle, tool("prev", "Previous (Ctrl+Left)", lambda: ctx.step(-1)), jump(c, -10), self.play,
+                      jump(c, 10), tool("next", "Next (Ctrl+Right)", lambda: ctx.step(1)), self.repeat, None, spacing=6)
         self.now, self.end = label("0:00", muted=True), label("0:00", muted=True)
         for w, side in ((self.now, Qt.AlignmentFlag.AlignRight), (self.end, Qt.AlignmentFlag.AlignLeft)):
             w.setMinimumWidth(56)
@@ -255,6 +301,7 @@ def tracks_menu(ctx):
         for t in subs:
             _check(m, track_name(t), t["id"] == c.sid, lambda i=t["id"]: c.select("sid", i))
         m.addAction("Load a subtitle file…", lambda: load_subtitles(ctx))
+        online_subtitles(ctx, m)
         m.addSeparator()
     sp = m.addMenu(f"Speed: {c.speed:g}x")
     for v in (0.5, 0.75, 1, 1.25, 1.5, 1.75, 2):
@@ -262,6 +309,42 @@ def tracks_menu(ctx):
     if c.video:
         m.addAction("Leave full screen" if ctx.isFullScreen() else "Full screen", ctx.toggle_full)
     return m
+
+
+def online_subtitles(ctx, m):
+    """What the subtitle add-ons have for the stream that plays, by language; English and the local languages first."""
+    s = ctx.streamed()
+    found = s["subtitles"] if s else []
+    if not found:
+        return
+    groups = {}
+    for x in found:
+        code = str(x.get("lang") or "")
+        groups.setdefault(LANGUAGES.get(code, code or "Unknown"), []).append(x["url"])
+    first = ("English", "Serbian", "Croatian", "Bosnian")
+    top = m.addMenu("Online subtitles")
+    for name in sorted(groups, key=lambda n: (first.index(n) if n in first else len(first), n)):
+        lang = top.addMenu(name.replace("&", "&&"))
+        for n, url in enumerate(groups[name][:8], 1):
+            lang.addAction(f"Version {n}", lambda url=url: fetch_subtitles(ctx, url))
+
+
+def fetch_subtitles(ctx, url):
+    """Downloaded to a file first, so that the player never has to open a subtitle from the internet itself."""
+    def work():
+        data = addons.fetch_bytes(url)
+        folder = DATA / "subs"
+        folder.mkdir(parents=True, exist_ok=True)
+        file = folder / "online.srt"
+        file.write_bytes(data)
+        return str(file)
+
+    def done(file, error):
+        if error:
+            return ctx.toast("The subtitles could not be downloaded")
+        ctx.control.add_subtitles(file)
+
+    ctx.pages["streaming"].submit(work, done)
 
 
 def load_subtitles(ctx):
