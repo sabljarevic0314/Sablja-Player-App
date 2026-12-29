@@ -54,7 +54,9 @@ def test_library(lib, films):
     lib.mark(show, False)
     assert not any(e.done for e in lib.shows()[0]) and lib.show_of(lib.films()[0].path) == []
     films.rename(films.parent / "away")
-    assert lib.scan_videos() == (False, [str(films)]) and len(lib.films()) == 1
+    away = [str(films)]
+    assert lib.scan_videos() == (True, away) and lib.scan_videos() == (False, away)     # remembered, but not to be listed now
+    assert len(lib.films()) == 1 and lib.films()[0].path in lib.missing
 
 
 def test_pictures(app, films):
@@ -94,3 +96,108 @@ def test_page(win, films, monkeypatch):  # noqa: F811
     p._open_tile(p.tiles.rows[0])
     press(win, Qt.Key.Key_Left, Qt.KeyboardModifier.AltModifier)
     assert p.stack.currentWidget() is p.grid
+
+
+def test_deleted_files_and_folders_leave_the_list(app, tmp_path):
+    import shutil
+
+    from conftest import CLIPS, wait
+    from player.library import Library
+    from player.ui import theme
+    from player.ui.window import Window
+    one, two = tmp_path / "one", tmp_path / "two"
+    for f in (one / "First.mkv", one / "Second.mkv", two / "Third.mkv"):
+        f.parent.mkdir(exist_ok=True)
+        shutil.copy(CLIPS / "clip.mkv", f)
+    lib = Library(tmp_path / "v.db")
+    lib.set("folders", [])
+    lib.set("video_folders", [str(one), str(two)])
+    lib.set("media_keys", False)
+    theme.apply(app, "Black")
+    win = Window(lib, vo="null", ao="null", gpu_context="auto")
+    try:
+        win.show()
+        page = win.pages["videos"]
+        names = lambda: sorted(v.name for v in page.tiles.rows)
+        page.go("films")
+        assert wait(lambda: names() == ["First", "Second", "Third"] and not win.scanning, 10)
+        (one / "First.mkv").unlink()
+        win.go("videos")
+        assert wait(lambda: names() == ["Second", "Third"] and not win.scanning, 10)
+        shutil.rmtree(one)                                   # the whole folder deleted, not an unplugged drive
+        win.check_videos()
+        assert wait(lambda: names() == ["Third"] and not win.scanning, 10)
+        assert any(str(two) in b.text() for a in page.folders_menu().actions() if a.menu() for b in a.menu().actions())
+        page.remove_folder(str(two))
+        assert wait(lambda: names() == [], 10) and lib.get("video_folders") == [str(one)]
+    finally:
+        win.close()
+
+
+@pytest.mark.parametrize("path, kind, want", [
+    (r"Anime\[SubsPlease] Frieren - 05 (1080p) [ABC].mkv", "anime", ("Frieren", 0, 1, 5, "")),
+    (r"One Piece\One Piece 1071.mkv", "anime", ("One Piece", 0, 1, 1071, "")),
+    (r"Naruto\07.mkv", "anime", ("Naruto", 0, 1, 7, "")),
+    (r"Akira 1988 1080p.mkv", "anime", ("Akira", 1988, 0, 0, "")),
+    (r"My Show\Making of.mkv", "shows", ("My Show", 0, 0, 0, "Making of")),
+    (r"Se7en S01E01.mkv", "films", ("Se7en S01E01", 0, 0, 0, "")),
+])
+def test_names_when_the_kind_is_known(path, kind, want):
+    t = titles.read_as("D:\\Video\\" + path, "D:\\Video", kind)
+    assert (t.name, t.year, t.season, t.episode, t.detail) == want
+
+
+def test_files_and_folders_go_where_the_user_puts_them(lib, tmp_path):
+    for n in ("Naruto/Naruto - 01.mkv", "Naruto/Naruto - 02.mkv", "Akira.mkv", "Loose.mkv"):
+        (tmp_path / n).parent.mkdir(exist_ok=True)
+        shutil.copy(CLIPS / "clip.mkv", tmp_path / n)
+    lib.add_videos([str(tmp_path / "Naruto"), str(tmp_path / "Akira.mkv")], "anime")
+    lib.add_videos([str(tmp_path / "Loose.mkv")], "films")
+    assert lib.scan_videos()[0]
+    assert [e.episode for e in lib.shows("anime")[0]] == [1, 2] and [v.name for v in lib.films("anime")] == ["Akira"]
+    assert [v.name for v in lib.films()] == ["Loose"] and not lib.shows()
+    lib.add_videos([str(tmp_path / "Akira.mkv")], "films")                  # moved
+    assert lib.scan_videos()[0] and [v.name for v in lib.films()] == ["Akira", "Loose"]
+    lib.drop_videos([str(tmp_path / "Akira.mkv"), str(tmp_path / "Naruto")])
+    lib.scan_videos()
+    assert [v.name for v in lib.films()] == ["Loose"] and not lib.shows("anime") and (tmp_path / "Akira.mkv").exists()
+
+
+def test_library_of_an_older_version(tmp_path):
+    import sqlite3
+    from player.library import Library
+    db = sqlite3.connect(tmp_path / "old.db")
+    db.execute("CREATE TABLE videos(path TEXT PRIMARY KEY, name TEXT, year INT, season INT, episode INT, detail TEXT, key TEXT)")
+    db.executemany("INSERT INTO videos VALUES(?,?,0,?,?,'',?)", [("a", "Film", 0, 0, "film"), ("b", "Show", 1, 2, "show")])
+    db.commit()
+    db.close()
+    lib = Library(tmp_path / "old.db")
+    assert [v.name for v in lib.films()] == ["Film"] and lib.shows()[0][0].label == "S01E02"
+    lib.close()
+
+
+def test_video_tools(win, clip, monkeypatch, tmp_path):  # noqa: F811
+    from player.ui import videotools
+    c, e, t = win.control, win.engine, win.tools
+    win.open_paths([clip("clip.mkv")], add=False)
+    assert wait(lambda: c.video and c.time > 0.2)
+    names = [a.text().split("\t")[0] for a in t.menu().actions() if a.text()]
+    assert len(names) <= 14 and {"Picture", "Sound", "Playback", "Take a picture"} <= set(names)
+    press(win, Qt.Key.Key_X)
+    assert abs(e.value("video-aspect-override") - 16 / 9) < 0.01
+    press(win, Qt.Key.Key_B)
+    c.seek(2)
+    assert wait(lambda: (e.value("time-pos") or 0) >= 2)
+    press(win, Qt.Key.Key_B)
+    assert e.value("ab-loop-b") != "no"
+    press(win, Qt.Key.Key_B)
+    assert e.value("ab-loop-a") == "no"
+    monkeypatch.setattr(videotools.QStandardPaths, "writableLocation", lambda _: str(tmp_path / "pics"))
+    press(win, Qt.Key.Key_P)
+    assert wait(lambda: list((tmp_path / "pics").rglob("*.png")))
+    c.set_boost(6)
+    assert e.value("volume") > c.volume
+    c.set_stop_after(True)
+    c.seek(7.8)
+    assert wait(lambda: not c.active) and not c.stop_after
+    assert videotools.seconds("1:02:03") == 3723 and videotools.seconds("90") == 90 and videotools.seconds("x") is None

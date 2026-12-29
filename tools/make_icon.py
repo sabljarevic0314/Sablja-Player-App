@@ -2,9 +2,9 @@
 
     .venv/Scripts/python tools/make_icon.py [preview.png]
 
-Hot pink, cyan and purple over a striped sun, with a film strip along the bottom. Sizes <= 48 px get a
-simplified drawing: no film strip, fewer stripes, a bigger S and a much thicker sabre. At 16 and
-24 px the sun goes too, leaving a dark tile behind the two bright shapes.
+Hot pink, cyan and purple over a striped sun, with a film strip along the bottom. Every size is the same
+picture, so the taskbar, the window and the shortcut match; sizes <= 48 px only get a thicker sabre,
+heavier outlines, fewer stripes and bigger film holes, or they would blur away.
 Pass a path to also write a sheet showing every size on light and dark.
 Requires Pillow (dev-only).
 """
@@ -62,13 +62,11 @@ def _glow(img: Image.Image, mask: Image.Image, colour, radius: float, opacity: f
     img.alpha_composite(_solid(blurred, colour, opacity))
 
 
-def _background(S: int, simple: bool, tiny: bool) -> Image.Image:
+def _background(S: int, simple: bool) -> Image.Image:
     k = S / 1024
     img = _vertical(S, [(0, NIGHT), (0.45, PURPLE), (1, MAGENTA)])
-    if tiny:
-        return img
 
-    cx, cy, r = 512, 500, 400 if simple else 345
+    cx, cy, r = 512, 500, 370 if simple else 345
     sun = Image.new("L", (S, S), 0)
     d = ImageDraw.Draw(sun)
     d.ellipse([(cx - r) * k, (cy - r) * k, (cx + r) * k, (cy + r) * k], fill=255)
@@ -83,13 +81,17 @@ def _background(S: int, simple: bool, tiny: bool) -> Image.Image:
     return img
 
 
-def _film_strip(img: Image.Image) -> None:
+def _film_strip(img: Image.Image, simple: bool) -> None:
     S = img.width
     k = S / 1024
     d = ImageDraw.Draw(img)
     top, bottom = 800, 1024
     d.rectangle([0, top * k, S, bottom * k], fill=INK + (255,))
     d.rectangle([0, top * k, S, (top + 7) * k], fill=CYAN + (255,))
+    if simple:
+        for x in range(100, 1024, 180):
+            d.rectangle([x * k, (top + 55) * k, (x + 95) * k, (top + 130) * k], fill=PINK + (255,))
+        return
     for x in range(62, 1024, 90):
         d.rounded_rectangle([x * k, (top + 30) * k, (x + 44) * k, (top + 66) * k], radius=8 * k, fill=PINK + (255,))
         d.rounded_rectangle([x * k, (top + 140) * k, (x + 44) * k, (top + 176) * k], radius=8 * k, fill=PINK + (255,))
@@ -98,9 +100,9 @@ def _film_strip(img: Image.Image) -> None:
 def _letter(S: int, simple: bool) -> Image.Image:
     """Mask of the big "S" shared by the Sablja apps."""
     k = S / 1024
-    font = ImageFont.truetype(str(FONT), int((900 if simple else 730) * k))
+    font = ImageFont.truetype(str(FONT), int((790 if simple else 730) * k))
     mask = Image.new("L", (S, S), 0)
-    ImageDraw.Draw(mask).text((552 * k, (512 if simple else 468) * k), "S", font=font, anchor="mm", fill=255)
+    ImageDraw.Draw(mask).text((552 * k, (462 if simple else 468) * k), "S", font=font, anchor="mm", fill=255)
     return mask
 
 
@@ -115,7 +117,7 @@ def _sabre(S: int, simple: bool) -> tuple[Image.Image, Image.Image, Image.Image]
         return ((512 + x) * k, (512 + y) * k)
 
     guard, tip = (-226, 532) if simple else (-236, 508)
-    wide = 46 if simple else 27          # half width of the blade at the guard
+    wide = 40 if simple else 27          # half width of the blade at the guard
     bend = 92
 
     def axis(t):
@@ -160,11 +162,10 @@ def render(size: int) -> Image.Image:
     simple = size <= 48
     S = max(size * 4, 1024)
     k = S / 1024
-    margin, radius = (16, 210) if simple else (48, 230)
+    margin, radius = (24, 220) if simple else (48, 230)
 
-    img = _background(S, simple, size <= 24)
-    if not simple:
-        _film_strip(img)
+    img = _background(S, simple)
+    _film_strip(img, simple)
 
     letter = _letter(S, simple)
     sabre, silhouette, blade = _sabre(S, simple)
@@ -184,11 +185,11 @@ def render(size: int) -> Image.Image:
     mask = Image.new("L", (S, S), 0)
     ImageDraw.Draw(mask).rounded_rectangle([margin * k, margin * k, S - margin * k, S - margin * k],
                                            radius=radius * k, fill=255)
-    if not simple:  # thin neon rim
-        inner = Image.new("L", (S, S), 0)
-        ImageDraw.Draw(inner).rounded_rectangle([(margin + 11) * k, (margin + 11) * k, S - (margin + 11) * k,
-                                                 S - (margin + 11) * k], radius=(radius - 11) * k, fill=255)
-        img.alpha_composite(_solid(ImageChops.subtract(mask, inner), PINK))
+    rim = 34 if simple else 11
+    inner = Image.new("L", (S, S), 0)
+    ImageDraw.Draw(inner).rounded_rectangle([(margin + rim) * k, (margin + rim) * k, S - (margin + rim) * k,
+                                             S - (margin + rim) * k], radius=(radius - rim) * k, fill=255)
+    img.alpha_composite(_solid(ImageChops.subtract(mask, inner), PINK))
     img.putalpha(mask)
     return img.resize((size, size), Image.LANCZOS)
 

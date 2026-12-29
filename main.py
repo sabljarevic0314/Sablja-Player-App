@@ -5,17 +5,22 @@ import os
 import sys
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
 
 from player import winapi
-from player.config import APP_ID, APP_NAME
+from player.config import APP_ID, APP_NAME, ASSETS
 
 
 def main():
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"Sablja.{APP_ID}")
+    if not getattr(sys, "frozen", False):
+        # from source the taskbar would show Python's icon. The built program needs no id of its own, and must not have
+        # one: its shortcuts have none, so Windows would show it apart from its pinned icon.
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(f"Sablja.{APP_ID}")
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_DontCreateNativeWidgetSiblings)
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(QIcon(str(ASSETS / "icon.ico")))
     app.setStyle("Fusion")
     paths = [os.path.abspath(p) for p in sys.argv[1:] if os.path.exists(p)]
     window = None

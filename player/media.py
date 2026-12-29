@@ -7,7 +7,8 @@ from pathlib import Path
 AUDIO = set(".mp3 .flac .m4a .m4b .aac .ogg .oga .opus .wav .wma .alac .aif .aiff .ape .wv .mpc .tta .tak .ac3 .dts .eac3 .mka .au "
             ".dsf".split())
 VIDEO = set(".mkv .mp4 .m4v .avi .mov .webm .wmv .asf .mpg .mpeg .m2v .vob .ts .m2ts .mts .flv .3gp .3g2 .ogv .ogm .rm .rmvb .divx "
-            ".f4v".split())
+            ".f4v .qt .mxf .nut .dv .gxf .m2t .m2p .mp2v .mpv .mpe .amv .nsv .trp .tp .wtv .y4m .h264 .h265 .hevc .264 .265 .ivf "
+            ".mjpg .mjpeg".split())
 SUBS = set(".srt .ass .ssa .sub .vtt".split())
 PLAYLISTS = set(".m3u .m3u8".split())
 _URL = re.compile(r"^[a-z][a-z0-9+.\-]+://", re.I)

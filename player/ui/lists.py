@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QHBoxLayout, QInputDialog, QListWidget, QListWidgetItem, QMenu, QMessageBox, QVBoxLayout, QWidget
 
 from .. import media
-from .core import button, label, plural, row
+from .core import button, label, plural, popup, row
 from .tracks import TrackList, new_playlist
 
 
@@ -22,7 +22,8 @@ class QueuePage(QWidget):
         self.detail = label(muted=True)
         self.save = button("Save as playlist", lambda: new_playlist(ctx, [i.path for i in self.control.queue.items]), icon_name="playlist")
         self.clear = button("Clear", self.control.clear, icon_name="delete")
-        self.list = TrackList(ctx, editable=True)
+        self.stale = False
+        self.list = TrackList(ctx, editable=True, leaves=True)
         self.list.opened.connect(lambda n: self.control.play_uid(self.list.rows.uids[n]))
         self.list.delete.connect(lambda rows: self.control.remove([self.list.rows.uids[n] for n in rows]))
         self.list.reorder.connect(lambda rows, at: self.control.move([self.list.rows.uids[n] for n in rows], at))
@@ -34,10 +35,17 @@ class QueuePage(QWidget):
         lay.addWidget(row(label("Queue", "title"), self.detail, None, self.save, self.clear, spacing=10))
         lay.addWidget(self.list, 1)
         lay.addWidget(self.empty, 1)
-        self.control.queue_changed.connect(self.refresh)
+        self.control.queue_changed.connect(self._changed)
         self.refresh()
 
+    def _changed(self):
+        """A queue of thousands is not listed again while nobody looks at it."""
+        self.stale = not self.isVisible()
+        if not self.stale:
+            self.refresh()
+
     def refresh(self):
+        self.stale = False
         items = self.control.queue.items
         tracks = self.ctx.lib.tracks(i.path for i in items)
         self.list.show_rows(tracks, [i.uid for i in items], keep=True)
@@ -48,6 +56,8 @@ class QueuePage(QWidget):
 
     def showEvent(self, e):
         super().showEvent(e)
+        if self.stale:
+            self.refresh()
         q = self.control.queue
         if q.current in q.items:
             self.list.scrollTo(self.list.rows.index(q.items.index(q.current), 1), TrackList.ScrollHint.PositionAtCenter)
@@ -63,14 +73,14 @@ class PlaylistsPage(QWidget):
         self.names.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.names.customContextMenuRequested.connect(self._menu)
         self.detail = label(muted=True)
-        self.play = button("Play", lambda: ctx.control.play_paths(self.lib.playlist(self.pid), None), icon_name="play", primary=True)
+        self.play = button("Play playlist", lambda: ctx.control.play_paths(self.lib.playlist(self.pid), None), icon_name="play")
         self.export = button("Export…", self.export_m3u, icon_name="export")
         self.rename = button("Rename", self.rename_list, icon_name="edit")
         self.remove = button("Delete", self.delete_list, icon_name="delete")
         self.list = TrackList(ctx, editable=True)
         self.list.opened.connect(lambda n: ctx.control.play_paths(self.lib.playlist(self.pid), n))
-        self.list.delete.connect(self._delete_rows)
-        self.list.reorder.connect(self._reorder)
+        self.list.delete.connect(lambda rows: self.take_out(self.pid, rows))
+        self.list.reorder.connect(lambda rows, at: self.put_order(self.pid, rows, at))
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 12, 0)
         lay.setSpacing(10)
@@ -117,25 +127,28 @@ class PlaylistsPage(QWidget):
             self.names.setCurrentItem(i)
             m = QMenu(self)
             m.addAction("Play", lambda: self.ctx.control.play_paths(self.lib.playlist(self.pid), None))
-            m.addAction("Add to queue", lambda: self.ctx.control.enqueue(self.lib.playlist(self.pid)))
+            m.addAction("Add to queue", lambda: self.ctx.add_to_queue(self.lib.playlist(self.pid), i.text()))
             m.addSeparator()
             m.addAction("Rename…", self.rename_list)
             m.addAction("Delete…", self.delete_list)
-            m.exec(self.names.mapToGlobal(pos))
+            popup(m, self.names.mapToGlobal(pos))
 
     def add_files(self, paths):
-        self.lib.add_to_playlist(self.pid, paths)
+        self.put_in(self.pid, paths)
+
+    def put_in(self, pid, paths):
+        self.lib.add_to_playlist(pid, paths)
         self.refresh()
 
-    def _delete_rows(self, rows):
+    def take_out(self, pid, rows):
         gone = set(rows)
-        self.lib.set_playlist(self.pid, [p for n, p in enumerate(self.lib.playlist(self.pid)) if n not in gone])
+        self.lib.set_playlist(pid, [p for n, p in enumerate(self.lib.playlist(pid)) if n not in gone])
         self.refresh()
 
-    def _reorder(self, rows, at):
-        paths, moving = self.lib.playlist(self.pid), set(rows)
+    def put_order(self, pid, rows, at):
+        paths, moving = self.lib.playlist(pid), set(rows)
         keep = [[p for n, p in enumerate(paths) if n not in moving and (n < at) == first] for first in (True, False)]
-        self.lib.set_playlist(self.pid, keep[0] + [paths[n] for n in rows] + keep[1])
+        self.lib.set_playlist(pid, keep[0] + [paths[n] for n in rows] + keep[1])
         self.refresh()
 
     def rename_list(self):

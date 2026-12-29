@@ -1,20 +1,16 @@
 """Settings, keyboard shortcuts and what the app is made of."""
 
 import os
+import webbrowser
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QGridLayout, QMessageBox, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFileDialog, QMessageBox, QScrollArea, QVBoxLayout, QWidget
 
 from .. import __version__, winapi
 from ..media import inside
-from .core import button, label, plural, row, tool
-
-SHORTCUTS = (("Space", "play / pause"), ("← →", "5 seconds back / forward (Shift: 1 minute)"), ("Ctrl + ← →", "previous / next"),
-             ("Ctrl + ↑ ↓", "volume (also the wheel over a video)"), ("M", "mute"), ("F, F11, double click", "full screen"),
-             ("Esc", "leave full screen"), ("S / R", "shuffle / repeat"), ("A", "next audio track"), ("C", "next subtitles"),
-             ("G / H", "subtitles earlier / later"), ("J / K", "sound earlier / later"), ("[ ] and Backspace", "slower, faster, normal speed"),
-             (", .", "one frame back / forward"), ("Ctrl + F", "search the music"), ("Ctrl + O", "open files"), ("Delete", "remove from the queue or playlist"))
-
+from ..control import FAMILIAR
+from .core import button, label, plural, row
+from .shortcuts import GROUPS, table
 
 class SettingsPage(QScrollArea):
     def __init__(self, ctx):
@@ -30,6 +26,8 @@ class SettingsPage(QScrollArea):
         self.lay.setContentsMargins(24, 18, 24, 24)
         self.lay.setSpacing(14)
         self.lay.addWidget(label("Settings", "title"))
+        c = self.card("Support Sablja Player", "Free, with no ads and no tracking. If you enjoy it, you can buy its maker a coffee.")
+        c.addWidget(row(button("Support on Ko-fi", lambda: webbrowser.open("https://ko-fi.com/sabljarevic"), icon_name="heart", primary=True), None))
 
         self.folder_rows = {}
         for key, title, text in (("folders", "Music folders", "The app only reads these folders. It never changes, moves or deletes your files."),
@@ -56,12 +54,20 @@ class SettingsPage(QScrollArea):
 
         c = self.card("Video")
         self.check(c, "Let the graphics card decode video", "hwdec", self.ctx.control.apply_settings)
+        names = [(name, name) for name in FAMILIAR]
+        self.choice(c, "Sound: take this language when a video has it", "audio_lang", (("", "The video decides"), *names))
+        self.choice(c, "Subtitles: take this language when a video has it", "sub_lang", (("", "The video decides"), *names))
         self.choice(c, "Subtitle size", "sub_size", ((75, "Small"), (100, "Normal"), (130, "Large"), (160, "Very large")))
         self.choice(c, "Older subtitle files are written in", "sub_codepage",
                     (("cp1250", "Latin (čćžšđ)"), ("cp1251", "Cyrillic"), ("cp1252", "Western European")))
 
+        c = self.card("Streaming")
+        self.choice(c, "Streamed torrents may keep on this PC", "torrent_cache_gb",
+                    ((5, "5 GB"), (20, "20 GB"), (50, "50 GB"), (100, "100 GB"), (0, "No limit")), lambda: None)
+
         c = self.card("Look")
-        self.choice(c, "Theme", "theme", (("Black", "Black"), ("White", "White")), self.ctx.set_theme)
+        self.choice(c, "Theme", "theme", (("Black", "Neon night"), ("White", "Neon day")), self.ctx.set_theme)
+        self.check(c, "Show pictures and a few words about artists (sends the artist's name to Deezer and Wikipedia)", "artist_info")
 
         c = self.card("Windows", "Adds the app to Explorer's “Open with” for your user. To make it the default player, choose it "
                       "afterwards in Windows' default apps.")
@@ -72,13 +78,9 @@ class SettingsPage(QScrollArea):
         self.show_registered()
 
         c = self.card("Keyboard")
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(24)
-        for n, (key, what) in enumerate(SHORTCUTS):
-            grid.addWidget(label(key), n, 0)
-            grid.addWidget(label(what, muted=True), n, 1)
-        grid.setColumnStretch(1, 1)
-        c.addLayout(grid)
+        for name, rows in GROUPS:
+            c.addWidget(label(name, "group"))
+            c.addWidget(table(rows))
 
         c = self.card("Updates")
         self.check(c, "Look for a newer version once a day", "update_auto")
@@ -133,8 +135,8 @@ class SettingsPage(QScrollArea):
             for f in self.lib.get(key):
                 missing = "" if os.path.isdir(f) else "not found right now"
                 rows.addWidget(row(label(f), label(missing, muted=True), None,
-                                   tool("delete", f"Take {f} out of the library (the files stay)",
-                                        lambda key=key, f=f: self.set_folders(key, [x for x in self.lib.get(key) if x != f]), 16, True)))
+                                   button("Remove", lambda key=key, f=f: self.set_folders(key, [x for x in self.lib.get(key) if x != f]),
+                                          icon_name="delete")))
 
     def set_folders(self, key, folders):
         self.lib.set(key, folders)

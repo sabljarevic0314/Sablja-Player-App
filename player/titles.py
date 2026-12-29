@@ -8,6 +8,8 @@ _JUNK = re.compile(r"\b(2160p|1080[pi]|720p|576p|480p|4k|uhd|x ?26[45]|h ?26[45]
                    r"hd ?rip|dvd ?rip|dvd|remux|proper|repack|extended|unrated|remastered|multi|aac|ac3|dts|10 ?bit|hdr\d*)\b.*", re.I)
 _EPISODE = (re.compile(r"\bS(\d{1,2}) ?E(\d{1,3})", re.I), re.compile(r"\b(\d{1,2})x(\d{2,3})\b", re.I))
 _IN_SEASON = re.compile(r"(?:^|\b(?:episode|epizoda|ep|e) ?|- ?)(\d{1,3})\b", re.I)
+_NUMBERS = (re.compile(r" - (\d{1,4})(?:v\d)?\b"), re.compile(r"\b(?:episode|epizoda|ep|e) ?(\d{1,4})\b", re.I),
+            re.compile(r" (?!(?:19|20)\d\d$)(\d{2,4})(?:v\d)?$"), re.compile(r"^(\d{1,3})\b"))        # as anime is usually named
 _SEASON = re.compile(r"\b(?:season|series|sezona|s) ?(\d{1,2})\b", re.I)
 _YEAR = re.compile(r"(?<=\S)[ (]+((?:19|20)\d{2})\b(?!p)")
 
@@ -42,8 +44,7 @@ def _named(text):
 def read(path, root=""):
     """root: the library folder it was found in, whose own name says nothing."""
     stem = tidy(os.path.splitext(os.path.basename(path))[0]).strip()
-    above = [tidy(x).strip() for x in os.path.relpath(os.path.dirname(path), root).split(os.sep)] if root else []
-    above = [x for x in above if x not in ("", " ", ".")] if above != [""] else []
+    above = _above(path, root)
     season = next((m for x in above[-1:] if (m := _SEASON.search(x))), None)
     for pattern in _EPISODE:
         if m := pattern.search(stem):
@@ -57,6 +58,32 @@ def read(path, root=""):
             return Title(show, year, int(season.group(1)), int(m.group(1)), clean(stem[m.end():].lstrip(" -")))
     name, year = _named(stem)
     return Title(name or stem, year)
+
+
+def read_as(path, root, kind):
+    """The same for a folder or file of which the user has said what it is: "films", "shows" or "anime"."""
+    t = read(path, root)
+    if kind == "films":
+        stem = tidy(os.path.splitext(os.path.basename(path))[0]).strip()
+        name, year = _named(stem)
+        return Title(name or stem, year)
+    if t.season or t.episode:
+        return t
+    stem = tidy(os.path.splitext(os.path.basename(path))[0]).strip()
+    folder, year = _show_folder(_above(path, root))
+    text = clean(stem) or stem
+    if m := next((m for x in _NUMBERS if (m := x.search(text))), None):
+        show, found = _named(text[:m.start()])
+        if show or folder:
+            return Title(show or folder, found or year, 1, int(m.group(1)), clean(text[m.end():].lstrip(" -")))
+    if kind == "shows":                                         # no number at all: an extra of the show its folder names
+        return Title(folder or _named(tidy(os.path.basename(root)))[0] or t.name, year, 0, 0, clean(stem) or stem)
+    return t                                                    # an anime film
+
+
+def _above(path, root):
+    out = [tidy(x).strip() for x in os.path.relpath(os.path.dirname(path), root).split(os.sep)] if root else []
+    return [x for x in out if x not in ("", " ", ".")] if out != [""] else []
 
 
 def _show_folder(above):

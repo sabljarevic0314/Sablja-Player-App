@@ -17,11 +17,13 @@ class Updates(QObject):
 
     def __init__(self, ctx):
         super().__init__()
-        self.ctx, self.busy, self.status = ctx, False, ""
+        self.ctx, self.busy, self.status, self.manual = ctx, False, "", False
 
     def say(self, text):
         self.status = text
         self.said.emit(text)
+        if self.manual:                 # asked for from the top bar or Settings: shown wherever the user is
+            self.ctx.toast(text)
 
     def _work(self, job, done):
         def run():
@@ -39,6 +41,7 @@ class Updates(QObject):
         if not manual and (not self.ctx.lib.get("update_auto") or time.time() - self.ctx.lib.get("update_checked", 0) < 86400):
             return
         self.busy = True
+        self.manual = manual
         if manual:
             self.say("Checking GitHub…")
         self._work(updater.latest, lambda info, error: self._found(manual, info, error))
@@ -75,8 +78,8 @@ class Updates(QObject):
             self.ctx.lib.set("update_skip", info["tag"])
         elif installs:
             self.busy = True
+            self.manual = True
             self.say("Downloading the update…")
-            self.ctx.toast("Downloading the update…")
             self._work(lambda: updater.download(info), self._downloaded)
         else:
             webbrowser.open(info["page"])
@@ -85,7 +88,7 @@ class Updates(QObject):
         self.busy = False
         if error:
             self.say(f"The download failed: {error}")
-            return self.ctx.toast("The update could not be downloaded")
+            return
         # through cmd, so that the installer (which closes the player) is not the player's own child; without the reset
         # the new exe would look for Python in this run's folder
         subprocess.Popen(["cmd", "/c", "start", "", path], creationflags=subprocess.CREATE_NO_WINDOW,

@@ -17,7 +17,17 @@ DEFAULTS = {
     "theme": "Black",
     "folders": ["D:\\Muzika"],      # the music library; only ever read
     "video_folders": [],            # films and shows; only ever read
+    "video_files": [],              # single videos added by hand
+    "video_kinds": {},              # folder or file -> films / shows / anime, where the user has said which
+    "artist_info": True,            # pictures and a few words about artists, from Deezer and Wikipedia
+    "torrent_cache_gb": 0,          # what streamed torrents may keep on the drive; the oldest go first; 0: no limit
     "addon_urls": [],               # Stremio-compatible streaming add-ons
+    "audio_lang": "",               # "" is the file's own first choice, else a name from control.LANGUAGES
+    "sub_lang": "",
+    "video_hidden": [],             # taken out of the library although their folder is in it
+    "mini_list": True,              # the mini player shows its list
+    "mini_size": [420, 540],
+    "stream_quality": "all",        # all / 4K / 1080p / 720p / SD: which sources are shown and played
     "scan_on_start": True,
     "update_auto": True,            # look for a newer version once a day (installed or built app)
     "media_keys": True,             # play/pause/next keys work while another window is in front
@@ -28,6 +38,8 @@ DEFAULTS = {
     "sub_size": 100,
     "sub_codepage": "cp1250",       # for subtitles that are not UTF-8: cp1250 Latin, cp1251 Cyrillic, cp1252 Western
     "volume": 80,
+    "eq": [0] * 10,                 # dB per band
+    "pitch_follows": False,         # "slowed" and "sped up": the pitch moves with the speed
     "muted": False,
     "shuffle": False,
     "repeat": "off",                # off / all / one

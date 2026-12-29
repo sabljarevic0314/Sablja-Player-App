@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from .media import is_video
 from .playqueue import Queue
 
+EQ_BANDS = (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
 LONG = {True: 60, False: 20 * 60}       # seconds from which a video / an audio file remembers where it stopped
 
 
@@ -17,6 +18,8 @@ class Control(QObject):
     state_changed = Signal()            # paused, length, tracks, modes, volume
     notice = Signal(str)                # something to tell the user
     finished = Signal()                 # the last file of the queue played to its end
+    gave_up = Signal(str)               # a stream that broke off and could not be taken up again
+    RETRIES = 2
 
     def __init__(self, engine, library):
         super().__init__()
@@ -28,8 +31,15 @@ class Control(QObject):
         self.active = False             # a file is open (playing or paused)
         self.paused, self.duration, self.tracks = True, 0.0, []
         self.aid = self.sid = False
-        self.speed = 1.0
+        self.speed, self.pitch = 1.0, 0.0           # pitch in semitones; music only
+        self.sound = {}                 # what the engine was last told about filters, speed and pitch
+        self.buffering = None           # percent, while a stream waits for data
+        self.stop_after = False         # stop at the end of this file
+        self.headers = {}               # address -> what its server wants to be sent along
         self.failures = 0
+        self.reopen = None              # asked by Play when nothing is open: True when a stream took it (its old address may be dead)
+        self.retries, self.broke_at = 0, 0.0
+        self.boost = 0                  # dB on top of the volume, for quiet films
         engine.started.connect(self._started)
         engine.loaded.connect(self._loaded)
         engine.ended.connect(self._ended)
@@ -37,6 +47,11 @@ class Control(QObject):
         self.set_volume(library.get("volume"), save=False)
         engine.set("mute", library.get("muted"))
         self.apply_settings()
+        self.pitch_follows = library.get("pitch_follows")
+        self.eq = ten_bands(library.get("eq"))
+        self.apply_sound()
+        self.eq_saver = QTimer(self, singleShot=True, interval=400, timeout=lambda: library.set("eq", self.eq))
+        self.sound_timer = QTimer(self, singleShot=True, interval=90, timeout=self.apply_sound)
         self.saver = QTimer(self, interval=5000, timeout=self.save_position)
         self.saver.start()
 
@@ -45,6 +60,8 @@ class Control(QObject):
         self.engine.set("hwdec", "auto-safe" if self.lib.get("hwdec") else "no")
         self.engine.set("sub-codepage", self.lib.get("sub_codepage"))
         self.engine.set("sub-scale", self.lib.get("sub_size") / 100)
+        self.engine.set("alang", ",".join(codes_of(self.lib.get("audio_lang"))))
+        self.engine.set("slang", ",".join(codes_of(self.lib.get("sub_lang"))))
 
     # ---- facts
     @property
@@ -54,6 +71,10 @@ class Control(QObject):
     @property
     def time(self):
         return self.engine.time
+
+    @property
+    def remote(self):
+        return is_remote(self.path)
 
     @property
     def video(self):
@@ -86,12 +107,8 @@ class Control(QObject):
         paths = list(paths)
         if not paths:
             return
-        new = (self.queue.add_next if next_ else self.queue.add)(paths)
-        if not self.queue.current:
-            self.queue.current = new[0]
-            self._open()
-        else:
-            self._prepare()
+        (self.queue.add_next if next_ else self.queue.add)(paths)
+        self._prepare()                 # adding never starts anything: that is what Play is for
         self.queue_changed.emit()
 
     def play_uid(self, uid):
@@ -99,20 +116,23 @@ class Control(QObject):
         if self.queue.goto(uid):
             self._open()
 
-    def _open(self, paused=False, start=None):
+    def _open(self, paused=False, start=None, again=False):
         it = self.queue.current
         if not it:
             return self.stop()
+        if not again:
+            self.retries = 0
         if start is None:
             start = self.lib.position(it.path) if self.lib.get("resume") else 0
         self.tracks, self.duration = [], 0.0
         try:
-            p = urlsplit(str(it.path))
-            self.entry = self.engine.play_url(it.path, start, paused) if p.scheme in ("http", "https") else self.engine.play(it.path, start, paused)
+            self.entry = self.engine.play_url(it.path, start, paused, self.headers.get(it.path)) if is_remote(it.path) \
+                else self.engine.play(it.path, start, paused)
         except (OSError, ValueError, RuntimeError):
             return self._failed()
         self.entries = {self.entry: it.uid}
-        self.active = True
+        # mpv tells only changes: after a stop its "pause" is what it was, and nothing would correct ours
+        self.active, self.paused, self.buffering = True, paused, None
         self._prepare()
         self.track_changed.emit()
 
@@ -121,10 +141,9 @@ class Control(QObject):
         it, now = self.queue.peek(), self.queue.current
         if not self.active or not now:
             return
-        current_remote = urlsplit(str(now.path)).scheme in ("http", "https")
-        next_remote = bool(it and urlsplit(str(it.path)).scheme in ("http", "https"))
+        current_remote, next_remote = is_remote(now.path), bool(it and is_remote(it.path))
         # Keep the network allow-list unchanged while any file in the queue is playing.
-        path = it.path if it and not current_remote and not next_remote and not is_video(it.path) and not is_video(now.path) else None
+        path = it.path if it and not self.stop_after and not current_remote and not next_remote and not is_video(it.path) and not is_video(now.path) else None
         if path and self.lib.get("resume") and self.lib.position(path):
             path = None                 # it has to start in the middle: opened when its turn comes
         try:
@@ -147,15 +166,21 @@ class Control(QObject):
 
     def _loaded(self):
         self.failures = 0
+        self.apply_sound()              # a video has no pitch of its own
         self.state_changed.emit()
 
     def _ended(self, entry, reason):
         if entry != self.entry or reason == "stop":
             return
+        if self.remote and (reason == "error" or self.duration and self.time < self.duration - max(30, self.duration * 0.03)):
+            return self._broken_off()
         if reason == "error":
             return self._failed()
         if self.path:
             self._store(0, done=True)
+        if self.stop_after:
+            self.stop_after = False
+            return self.stop()
         if len(self.entries) < 2:                       # else the engine goes on by itself
             self._advance()
 
@@ -165,6 +190,21 @@ class Control(QObject):
         else:
             self.stop()
             self.finished.emit()
+
+    def _broken_off(self):
+        """A stream ended long before its end, or did not open: taken up again where it was, then given up."""
+        at = max(self.time, self.broke_at if self.retries else 0)
+        if at > self.broke_at + 30:                     # it went on well after the last time
+            self.retries = 0
+        self.broke_at = at
+        if self.retries >= self.RETRIES:
+            self.stop()
+            return self.gave_up.emit("This source stopped sending." if at else "This source could not be opened.")
+        self.retries += 1
+        entry = self.entry
+        self.buffering = 0
+        self.state_changed.emit()
+        QTimer.singleShot(700 * self.retries, lambda: self.active and self.entry == entry and self._open(start=at, again=True, paused=self.paused))
 
     def _failed(self):
         self.failures += 1
@@ -186,12 +226,25 @@ class Control(QObject):
             self.tracks = value or []
         elif name in ("aid", "sid"):
             setattr(self, name, value)
-        elif name == "speed":
-            self.speed = value or 1.0
+        elif name == "cache-buffering-state":
+            self.fill = value
+            if self.buffering is not None:
+                self._buffer(value or 0)
+        elif name == "paused-for-cache":
+            self._buffer(getattr(self, "fill", 0) or 0 if value else None)
         self.state_changed.emit()
+
+    def _buffer(self, percent):
+        if percent is None and self.buffering is not None:
+            self.engine.osd("")
+        self.buffering = percent if self.active else None
 
     # ---- transport
     def toggle(self):
+        if self.active and self.buffering is not None and not self.paused:
+            return self.state_changed.emit()            # it waits for data and goes on by itself; pausing here looked like "stuck"
+        if not self.active and self.reopen and self.reopen():
+            return
         if self.active:
             self.engine.set("pause", not self.paused)
         elif self.queue.items:
@@ -219,18 +272,23 @@ class Control(QObject):
         self.engine.stop()
         self.track_changed.emit()
 
-    def seek(self, seconds, relative=False):
+    def seek(self, seconds, relative=False, exact=True):
         if self.active:
-            self.engine.seek(seconds, relative)
+            self.engine.seek(seconds, relative, exact)
 
     def set_volume(self, v, save=True):
         self.volume = max(0, min(100, round(v)))
-        self.engine.set("volume", self.volume)
+        self.engine.set("volume", self.volume * 10 ** (self.boost / 60))      # mpv's volume is cubic
         if save:
             self.lib.set("volume", self.volume)
             if self.muted and v:
                 self.set_muted(False)
             self.state_changed.emit()
+
+    def set_boost(self, db):
+        self.boost = db
+        self.set_volume(self.volume, save=False)
+        self.engine.osd(f"Volume boost: {db:+d} dB" if db else "Volume boost: off")
 
     @property
     def muted(self):
@@ -276,6 +334,44 @@ class Control(QObject):
         self.stop()
         self.queue_changed.emit()
 
+    # ---- sound
+    def set_eq(self, gains):
+        self.eq = [max(-12, min(12, int(g))) for g in gains]
+        self._sound_soon()
+        self.eq_saver.start()
+
+    def set_pitch_follows(self, on):
+        self.pitch_follows = bool(on)
+        self.lib.set("pitch_follows", self.pitch_follows)
+        self._sound_soon()
+
+    def set_pitch(self, semitones):
+        self.pitch = max(-12.0, min(12.0, round(semitones * 2) / 2))
+        self._sound_soon()
+
+    def _sound_soon(self):
+        """A slider sends many values; the filters are rebuilt at most eleven times a second."""
+        if not self.sound_timer.isActive():
+            self.sound_timer.start()
+
+    def apply_sound(self):
+        """Speed, pitch and equaliser as mpv has them. Without pitch correction, playing faster also sounds higher; that
+        gives the pitch, and a tempo filter behind it brings the speed to what was asked for."""
+        own = self.pitch if not self.video else 0
+        follows = self.pitch_follows and not self.video
+        factor = 2 ** (own / 12) * (self.speed if follows else 1)
+        shifted = follows or bool(own)
+        filters = []
+        if chain := ",".join(f"equalizer=f={hz}:t=o:w=1.2:g={g}" for hz, g in zip(EQ_BANDS, self.eq) if g):
+            filters.append(f"lavfi=[{chain}]")
+        if shifted and abs(self.speed / factor - 1) > 0.001:
+            filters.append(f"scaletempo=scale={self.speed / factor:.5f}:speed=none")
+        want = {"audio-pitch-correction": not shifted, "af": ",".join(filters), "speed": factor if shifted else self.speed}
+        for name, value in want.items():
+            if self.sound.get(name) != value:       # setting the same filters again would click
+                self.engine.set(name, value)
+        self.sound = want
+
     # ---- where files stopped
     def _store(self, pos, done=False):
         video = self.video or is_video(self.path)
@@ -294,7 +390,8 @@ class Control(QObject):
     def save_session(self):
         self.save_position()
         q = self.queue
-        self.lib.set("session", {"paths": [i.path for i in q.items], "index": q.items.index(q.current) if q.current in q.items else -1,
+        items = [i for i in q.items if not is_remote(i.path)]           # a stream's address does not live that long
+        self.lib.set("session", {"paths": [i.path for i in items], "index": items.index(q.current) if q.current in items else -1,
                                  "time": self.time if self.active else 0})
 
     def restore_session(self):
@@ -334,9 +431,33 @@ class Control(QObject):
         self.engine.osd(f"{label}: {v * 1000:+.0f} ms")
 
     def set_speed(self, v):
-        v = round(max(0.25, min(4, v)), 2)
-        self.engine.set("speed", v)
-        self.engine.osd(f"Speed: {v:g}x")
+        self.speed = round(max(0.25, min(4, v)), 2)
+        self._sound_soon()
+        self.engine.osd(f"Speed: {self.speed:g}x")
+        self.state_changed.emit()
+
+    def set_stop_after(self, on):
+        self.stop_after = on
+        self._prepare()
+
+
+def is_remote(path):
+    return urlsplit(str(path or "")).scheme in ("http", "https")
+
+
+def ten_bands(gains):
+    """An equaliser saved with fewer bands (versions before 1.3 had five), spread over today's."""
+    gains, n = list(gains), len(EQ_BANDS)
+    if len(gains) == n:
+        return gains
+    if len(gains) < 2:
+        return [0] * n
+    out = []
+    for i in range(n):
+        at = i * (len(gains) - 1) / (n - 1)
+        k = min(int(at), len(gains) - 2)
+        out.append(round(gains[k] + (gains[k + 1] - gains[k]) * (at - k)))
+    return out
 
 
 LANGUAGES = {"eng": "English", "en": "English", "srp": "Serbian", "scc": "Serbian", "sr": "Serbian", "hrv": "Croatian", "scr": "Croatian",
@@ -344,12 +465,30 @@ LANGUAGES = {"eng": "English", "en": "English", "srp": "Serbian", "scc": "Serbia
              "fra": "French", "fr": "French", "spa": "Spanish", "es": "Spanish", "ita": "Italian", "it": "Italian", "rus": "Russian",
              "ru": "Russian", "jpn": "Japanese", "ja": "Japanese", "por": "Portuguese", "pt": "Portuguese", "slv": "Slovenian",
              "mac": "Macedonian", "mkd": "Macedonian", "gre": "Greek", "ell": "Greek", "tur": "Turkish", "hun": "Hungarian",
-             "kor": "Korean", "chi": "Chinese", "zho": "Chinese"}
+             "kor": "Korean", "ko": "Korean", "chi": "Chinese", "zho": "Chinese", "zh": "Chinese", "pol": "Polish", "pl": "Polish",
+             "cze": "Czech", "ces": "Czech", "cs": "Czech", "slo": "Slovak", "slk": "Slovak", "sk": "Slovak", "rum": "Romanian",
+             "ron": "Romanian", "ro": "Romanian", "bul": "Bulgarian", "bg": "Bulgarian", "ukr": "Ukrainian", "uk": "Ukrainian",
+             "dut": "Dutch", "nld": "Dutch", "nl": "Dutch", "swe": "Swedish", "sv": "Swedish", "dan": "Danish", "da": "Danish",
+             "nor": "Norwegian", "nob": "Norwegian", "no": "Norwegian", "fin": "Finnish", "fi": "Finnish", "ara": "Arabic", "ar": "Arabic",
+             "heb": "Hebrew", "he": "Hebrew", "hin": "Hindi", "hi": "Hindi", "tam": "Tamil", "ta": "Tamil", "tel": "Telugu", "te": "Telugu",
+             "tha": "Thai", "th": "Thai", "vie": "Vietnamese", "vi": "Vietnamese", "ind": "Indonesian", "id": "Indonesian",
+             "tr": "Turkish", "el": "Greek", "hu": "Hungarian", "sl": "Slovenian", "mk": "Macedonian", "lat": "Latin", "cat": "Catalan"}
+FAMILIAR = ("English", "Serbian", "Croatian", "Bosnian", "German", "French", "Italian", "Spanish", "Portuguese", "Russian", "Polish",
+            "Turkish", "Hungarian", "Greek", "Hindi", "Japanese", "Korean", "Chinese")
+
+
+def language(code):
+    """"sr-Latn" and "srp" are both Serbian."""
+    code = str(code or "")
+    return LANGUAGES.get(code.lower()) or LANGUAGES.get(code.lower().split("-")[0], code)
+
+
+def codes_of(name):
+    return [code for code, n in LANGUAGES.items() if n == name]
 
 
 def track_name(t):
-    lang = t.get("lang") or ""
-    parts = [LANGUAGES.get(lang, lang), t.get("title") or ""]
+    parts = [language(t.get("lang")), t.get("title") or ""]
     detail = [t.get("codec") or ""]
     if n := t.get("demux-channel-count"):
         detail.append({1: "mono", 2: "stereo", 6: "5.1", 8: "7.1"}.get(n, f"{n} ch"))

@@ -1,95 +1,48 @@
-"""The music library: folders, artists, albums, songs and search."""
+"""The Music page: folders, artists, albums, songs and search, and beside them the queue and the playlists."""
 
 import os
+import webbrowser
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath
-from PySide6.QtWidgets import (QButtonGroup, QLineEdit, QListView, QMenu, QPushButton, QStackedWidget, QStyle, QStyledItemDelegate,
-                               QVBoxLayout, QWidget)
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QPainter
+from PySide6.QtWidgets import QButtonGroup, QLineEdit, QMenu, QStackedWidget, QVBoxLayout, QWidget
 
-from .core import button, label, plural, row, tool
-from .theme import P, icon, icon_pixmap
+from .core import button, label, plural, popup, row, tab, tool
+from .theme import P, icon
+from .tiles import Card, Cards, Grid, draw_picture
 from .tracks import Group, TrackList, group_paths, paths_menu
 
 
-class Albums(QAbstractListModel):
-    def __init__(self):
+class Face(QWidget):
+    """An artist's picture, round."""
+
+    def __init__(self, size):
         super().__init__()
-        self.rows = []
+        self.setFixedSize(size, size)
+        self.pm = None
 
-    def show(self, rows):
-        self.beginResetModel()
-        self.rows = rows
-        self.endResetModel()
+    def put(self, pm):
+        self.pm = pm
+        self.update()
 
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def data(self, i, role=Qt.ItemDataRole.DisplayRole):
-        a = self.rows[i.row()]
-        if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
-            return a[1] or "No album"
-        if role == Qt.ItemDataRole.ToolTipRole:
-            return f"{a[1] or 'No album'}\n{a[0]}{f' · {a[2]}' if a[2] else ''} · {plural(a[3], 'song')}"
-        if role == Qt.ItemDataRole.UserRole:
-            return a
-
-
-class AlbumPainter(QStyledItemDelegate):
-    SIZE, PAD = 168, 10
-
-    def __init__(self, covers):
-        super().__init__()
-        self.covers = covers
-
-    def sizeHint(self, *_):
-        return QSize(self.SIZE + 2 * self.PAD, self.SIZE + 2 * self.PAD + 44)
-
-    def paint(self, p, opt, i):
-        a = i.data(Qt.ItemDataRole.UserRole)
-        p.save()
+    def paintEvent(self, _):
+        p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
-        on, over = opt.state & QStyle.StateFlag.State_Selected, opt.state & QStyle.StateFlag.State_MouseOver
-        if on or over:
-            p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(P["select" if on else "card"]))
-            p.drawRoundedRect(opt.rect.adjusted(2, 2, -2, -2), 14, 14)
-        box = QRect(opt.rect.x() + self.PAD, opt.rect.y() + self.PAD, self.SIZE, self.SIZE)
-        draw_cover(p, box, self.covers.get(a[4]), "album", 10)
-        f = QFont(opt.font)
-        f.setWeight(QFont.Weight.DemiBold)
-        for text, font, color, y in ((a[1] or "No album", f, "text", 6), (a[0] or "Unknown artist", opt.font, "muted", 25)):
-            p.setFont(font)
-            p.setPen(QColor(P[color]))
-            line = QRect(box.x() + 2, box.bottom() + y, self.SIZE - 4, 20)
-            p.drawText(line, Qt.AlignmentFlag.AlignVCenter, p.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, line.width()))
-        p.restore()
-
-
-def draw_cover(p, box, pm, icon_name, radius):
-    """A square cover with round corners, or a plain tile with an icon when there is none."""
-    path = QPainterPath()
-    path.addRoundedRect(box, radius, radius)
-    p.save()
-    p.setClipPath(path)
-    if pm:
-        side = min(pm.width(), pm.height())
-        p.drawPixmap(box, pm, QRect((pm.width() - side) // 2, (pm.height() - side) // 2, side, side))
-    else:
-        p.fillRect(box, QColor(P["card_hi"]))
-        s = box.width() // 3
-        p.drawPixmap(box.center().x() - s // 2, box.center().y() - s // 2, icon_pixmap(icon_name, s, P["muted"]))
-    p.restore()
+        draw_picture(p, self.rect(), self.pm, "artist", self.width() / 2)
 
 
 class MusicPage(QWidget):
     TABS = (("folder", "Folders"), ("artists", "Artists"), ("albums", "Albums"), ("songs", "Songs"))
+    SECTIONS = (("queue", "Queue"), ("playlists", "Playlists"))
+    ICONS = {"folder": "folder", "artists": "artist", "albums": "album", "songs": "song", "queue": "queue", "playlists": "playlist"}
 
     def __init__(self, ctx):
         super().__init__(objectName="page")
         self.ctx, self.lib = ctx, ctx.lib
         self.state, self.past = ("folder", None), []
         self.places = {}                # state -> scroll position, for going back
+        self.section = None             # "queue" or "playlists" while one of those is shown
+        self.extra = {}                 # their widgets
         self.back = tool("back", "Back (Alt+Left)", self.go_back, flat=True)
         self.title, self.detail = label(name="title"), label(muted=True)
         self.search = QLineEdit(placeholderText="Search (Ctrl+F)", clearButtonEnabled=True, maximumWidth=300, minimumWidth=200)
@@ -98,25 +51,40 @@ class MusicPage(QWidget):
         self.search.textChanged.connect(lambda: self.typing.start())
         self.tabs, self.group = {}, QButtonGroup(self)
         for key, name in self.TABS:
-            b = QPushButton(name, checkable=True, objectName="tab", cursor=Qt.CursorShape.PointingHandCursor)
-            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            b.clicked.connect(lambda _=0, k=key: self.tab(k))
+            b = tab(name, lambda k=key: self.tab(k), self.ICONS[key])
             self.group.addButton(b)
             self.tabs[key] = b
-        self.play = button("Play", lambda: ctx.control.play_paths(self.all_paths(), None), icon_name="play", primary=True)
-        self.queue = button("Add to queue", lambda: ctx.control.enqueue(self.all_paths()), icon_name="add")
+        for key, name in self.SECTIONS:
+            b = tab(name, lambda k=key: self.open_section(k), self.ICONS[key])
+            self.group.addButton(b)
+            self.tabs[key] = b
+        self.play = button("Play folder", lambda: ctx.control.play_paths(self.all_paths(), None), icon_name="play")
+        self.queue = button("Add folder to queue", lambda: ctx.add_to_queue(self.all_paths(), self.title.text()), icon_name="enqueue")
         self.list = TrackList(ctx)
         self.list.opened.connect(self._open_row)
-        self.grid = QListView(viewMode=QListView.ViewMode.IconMode, resizeMode=QListView.ResizeMode.Adjust, uniformItemSizes=True,
-                              movement=QListView.Movement.Static, verticalScrollMode=QListView.ScrollMode.ScrollPerPixel, mouseTracking=True)
-        self.albums = Albums()
-        self.grid.setModel(self.albums)
-        self.painter = AlbumPainter(ctx.covers)
-        self.grid.setItemDelegate(self.painter)
-        self.grid.activated.connect(lambda i: self.go(("album", *self.albums.rows[i.row()][:2])))
-        self.grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.grid.customContextMenuRequested.connect(self._grid_menu)
-        ctx.covers.ready.connect(self._cover_ready)
+        self.albums = Cards(lambda a: a[1] or "No album",
+                            lambda a: f"{a[1] or 'No album'}\n{a[0]}{f' · {a[2]}' if a[2] else ''} · {plural(a[3], 'song')}")
+        self.grid = self._grid(self.albums, "album", lambda a: (a[0], a[1]),
+                               lambda a: Card(a[1] or "No album", a[0] or "Unknown artist", ctx.covers.get(a[4]), "album"), 168)
+        self.artists = Cards(lambda a: a[0] or "Unknown artist")
+        self.faces = self._grid(self.artists, "artist", lambda a: a[0],
+                                lambda a: Card(a[0] or "Unknown artist", f"{plural(a[2], 'album')} · {plural(a[1], 'song')}",
+                                               self._face(a[0]), "artist"), 150, round_=True)
+        self.files = {}                 # artist -> one of their songs, whose cover stands in for a missing picture
+        ctx.covers.ready.connect(lambda _: self._repaint())
+        ctx.people.ready.connect(self._met)
+        self.face = Face(116)
+        self.who, self.bio = label(name="section"), label(muted=True, wrap=True)
+        self.source = button("Read more on Wikipedia", lambda: webbrowser.open(self.source_url), icon_name="link")
+        self.source_url = ""
+        words = QWidget()
+        lay = QVBoxLayout(words)
+        lay.setContentsMargins(0, 0, 0, 0)
+        for w in (self.who, self.bio, row(self.source, None)):
+            lay.addWidget(w)
+        lay.addStretch()
+        self.banner = row(self.face, words, spacing=18)
+        self.banner.layout().setStretch(1, 1)
         self.nothing = QWidget()
         lay = QVBoxLayout(self.nothing)
         self.hint = label(muted=True, wrap=True)
@@ -125,25 +93,111 @@ class MusicPage(QWidget):
         lay.addWidget(self.hint)
         lay.addStretch()
         self.stack = QStackedWidget()
-        for w in (self.list, self.grid, self.nothing):
+        for w in (self.list, self.grid, self.faces, self.nothing):
             self.stack.addWidget(w)
+        self.library = QWidget()
+        lay = QVBoxLayout(self.library)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(10)
+        lay.addWidget(row(self.back, self.title, self.detail, self.play, self.queue, None, spacing=10))
+        lay.addWidget(self.banner)
+        lay.addWidget(self.stack, 1)
+        self.body = QStackedWidget()
+        self.body.addWidget(self.library)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(24, 18, 12, 0)
         lay.setSpacing(10)
-        lay.addWidget(row(*self.tabs.values(), None, self.search, spacing=4))
-        lay.addWidget(row(self.back, self.title, self.detail, None, self.play, self.queue, spacing=10))
-        lay.addWidget(self.stack, 1)
+        buttons = list(self.tabs.values())
+        lay.addWidget(row(*buttons[:len(self.TABS)], label("  "), *buttons[len(self.TABS):], None, self.search, spacing=4))
+        lay.addWidget(self.body, 1)
+        ctx.control.queue_changed.connect(self.count_queue)
+        self.count_queue()
         self.refresh()
 
-    def _cover_ready(self, _path):
-        if self.grid.isVisible():
-            self.grid.viewport().update()
+    # ---- the queue and the playlists
+    def embed(self, **widgets):
+        for key, w in widgets.items():
+            w.layout().setContentsMargins(0, 0, 0, 0)
+            self.extra[key] = w
+            self.body.addWidget(w)
+
+    def open_section(self, key):
+        """key: "queue", "playlists", or None for the library."""
+        self.section = key
+        self.body.setCurrentWidget(self.extra[key] if key else self.library)
+        self._mark()
+
+    def focus_target(self):
+        return self.extra[self.section].list if self.section else self.stack.currentWidget()
+
+    def count_queue(self):
+        n = len(self.ctx.control.queue.items)
+        self.tabs["queue"].setText(f" Queue ({n:,})" if n else " Queue")
+
+    def _mark(self):
+        kind = self.state[0]
+        home = self.section or {"artist": "artists", "album": "albums"}.get(kind, kind)
+        self.group.setExclusive(False)
+        for key, b in self.tabs.items():
+            b.setChecked(key == home)
+        self.group.setExclusive(True)
+
+    # ---- walls of pictures
+    def _grid(self, model, kind, key, card, side, round_=False):
+        c = self.ctx.control
+
+        def paths(a):
+            return group_paths(self.lib, kind, key(a))
+
+        def open_(a):
+            self.go((kind, *key(a)) if kind == "album" else (kind, key(a)))
+
+        def menu(pos):
+            if (i := grid.indexAt(pos)).isValid():
+                a, m = model.rows[i.row()], QMenu(self)
+                m.addAction("Open", lambda: open_(a))
+                paths_menu(m, self.ctx, lambda: paths(a))
+                popup(m, grid.viewport().mapToGlobal(pos))
+
+        grid = Grid(model, card, side, side, round_, lambda a: [
+            ("play", "Play now", lambda: c.play_paths(paths(a), None)),
+            ("enqueue", "Add to the end of the queue", lambda: self.ctx.add_to_queue(paths(a), model.name(a)))])
+        grid.activated.connect(lambda i: open_(model.rows[i.row()]))
+        grid.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        grid.customContextMenuRequested.connect(menu)
+        return grid
+
+    def _face(self, artist):
+        return self.ctx.people.picture(artist) or (self.ctx.covers.get(self.files[artist]) if artist in self.files else None)
+
+    def _repaint(self):
+        for g in (self.grid, self.faces):
+            if g.isVisible():
+                g.viewport().update()
+
+    def _met(self, artist):
+        self._repaint()
+        if self.state == ("artist", artist):
+            self._introduce(artist)
+
+    def _introduce(self, artist):
+        """The strip above an artist's songs: picture, what they are, a few sentences."""
+        pm, about = self._face(artist), self.ctx.people.about(artist)
+        self.face.put(pm)
+        self.banner.setVisible(bool(artist and (pm or about)))
+        self.who.setText(about["short"].capitalize() if about else "")
+        text = about["text"] if about else ""
+        self.bio.setText(text if len(text) <= 420 else text[:420].rsplit(" ", 1)[0] + "…")
+        self.source_url = about["url"] if about else ""
+        for w, on in ((self.who, about and about["short"]), (self.bio, text), (self.source, self.source_url.startswith("https://"))):
+            w.setVisible(bool(on))
 
     # ---- moving around
     def tab(self, key):
         self.go(("folder", None) if key == "folder" else (key,))
 
     def go(self, state):
+        self.open_section(None)
         if state != self.state:
             if not (state[0] == "search" and self.state[0] == "search"):
                 self.past.append(self.state)
@@ -155,6 +209,8 @@ class MusicPage(QWidget):
         self._bar().setValue(0)
 
     def go_back(self):
+        if self.section:
+            return self.open_section(None)
         if self.past:
             self.state = self.past.pop()
             if self.state[0] == "search":
@@ -167,7 +223,8 @@ class MusicPage(QWidget):
             self._bar().setValue(self.places.get(self.state, 0))
 
     def _bar(self):
-        return (self.grid if self.stack.currentWidget() is self.grid else self.list).verticalScrollBar()
+        w = self.stack.currentWidget()
+        return (w if w in (self.grid, self.faces) else self.list).verticalScrollBar()
 
     def _clear_search(self):
         self.search.blockSignals(True)
@@ -175,6 +232,8 @@ class MusicPage(QWidget):
         self.search.blockSignals(False)
 
     def _search(self):
+        if self.ctx.closed:
+            return
         text = self.search.text().strip()
         if text:
             self.go(("search", text))
@@ -195,9 +254,9 @@ class MusicPage(QWidget):
             total = sum(n for _, n in subs) + len(here)
             detail = plural(total, "song")
         elif kind == "artists":
-            found = lib.artists()
-            rows = [Group("artist", a, a or "Unknown artist", plural(n_al, "album"), n) for a, n, n_al in found]
-            title, detail = "Artists", plural(len(rows), "artist")
+            view, self.files = self.faces, lib.artist_files()
+            self.artists.show(lib.artists())
+            title, detail = "Artists", plural(len(self.artists.rows), "artist")
         elif kind == "artist":
             albums, songs = lib.albums(arg[0]), lib.by_artist(arg[0])
             rows = [Group("album", (a[0], a[1]), a[1] or "No album", str(a[2] or ""), a[3]) for a in albums] if len(albums) > 1 else []
@@ -222,7 +281,7 @@ class MusicPage(QWidget):
             title, detail = f"“{arg[0]}”", plural(len(songs), "song") if len(songs) < 500 else "first 500 songs"
         if view is self.list:
             self.list.show_rows(rows, numbers=numbers)
-        some = bool(rows or view is self.grid and self.albums.rows)
+        some = bool(rows or view is self.grid and self.albums.rows or view is self.faces and self.artists.rows)
         if not some:
             self.hint.setText("Nothing found." if kind == "search" else "No music here yet.\nChoose your music folders in Settings."
                               if not self.ctx.scanning else "Reading your music…")
@@ -230,16 +289,17 @@ class MusicPage(QWidget):
         self.title.setText(title)
         self.detail.setText(detail)
         self.back.setVisible(bool(self.past))
-        self.play.setVisible(some)
-        self.queue.setVisible(some and kind in ("folder", "artist", "album", "search"))
-        home = {"artist": "artists", "album": "albums"}.get(kind, kind)
-        self.group.setExclusive(False)
-        for key, b in self.tabs.items():
-            b.setChecked(key == home)
-        self.group.setExclusive(True)
+        one = {"folder": "folder", "artist": "artist", "album": "album"}.get(kind) if arg and arg[0] is not None else None
+        for b, text in ((self.play, f" Play {one}"), (self.queue, f" Add {one} to queue")):
+            b.setText(text)
+            b.setVisible(some and bool(one))
+        self.banner.hide()
+        if kind == "artist":
+            self._introduce(arg[0])
+        self._mark()
 
     def all_paths(self):
-        """Every song shown, for the Play button."""
+        """Every song that belongs to what is shown."""
         kind, *arg = self.state
         if kind == "folder":
             roots = [arg[0]] if arg[0] else self.lib.get("folders")
@@ -256,11 +316,11 @@ class MusicPage(QWidget):
             songs = [x.path for x in self.list.rows.rows if not isinstance(x, Group)]
             self.ctx.control.play_paths(songs, n - self.list.rows.groups)
 
-    def _grid_menu(self, pos):
-        i = self.grid.indexAt(pos)
-        if i.isValid():
-            a = self.albums.rows[i.row()]
-            m = QMenu(self)
-            m.addAction("Open", lambda: self.go(("album", a[0], a[1])))
-            paths_menu(m, self.ctx, lambda: group_paths(self.lib, "album", (a[0], a[1])))
-            m.exec(self.grid.viewport().mapToGlobal(pos))
+    def key_here(self, k):
+        if k == Qt.Key.Key_J and self.ctx.control.active:       # to the song that plays
+            self.open_section("queue")
+            return True
+        if k == Qt.Key.Key_Escape and (self.section or self.past):
+            self.go_back()
+            return True
+        return self.focus_target() is self.list and self.list.key(k)

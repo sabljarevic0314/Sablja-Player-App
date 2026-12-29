@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+.venv-torrent/
 .pytest_cache/
 
 # build output (rebuild with .\build.ps1)

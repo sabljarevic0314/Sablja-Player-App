@@ -1,0 +1,4 @@
+# Project-only runtime used to build Sablja Player with native BitTorrent support.
+# Python 3.13 is required for the official Windows libtorrent wheel.
+-r requirements-dev.txt
+libtorrent==2.1.3

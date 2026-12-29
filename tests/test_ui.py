@@ -104,7 +104,7 @@ def test_keys(win, clip):
     press(win, K.Key_Escape)
     assert not win.isFullScreen() and win.bar.isVisible() and win.nav.isVisible()
     press(win, K.Key_F, MOD.ControlModifier)
-    s = win.pages["music"].search
+    s = win.pages["videos"].search                                  # of the section whose player is open
     assert QApplication.focusWidget() is s
     for k in (K.Key_M, K.Key_S, K.Key_Space, K.Key_A):              # typing is typing
         press(win, k)
@@ -121,7 +121,70 @@ def test_full_screen_bar_hides(win, clip, monkeypatch):
     win._hide_bar()
     assert not win.bar.isVisible() and win.engine.value("sub-pos") == 100
     win.control.stop()
-    assert wait(lambda: not win.isFullScreen(), 2) and win.bar.isVisible()
+    assert wait(lambda: not win.isFullScreen() and win.stack.currentWidget() is win.pages["videos"], 3)      # back to the list
+    assert not win.bar.isVisible() and win.nav.isVisible()
+
+
+def test_the_bar_belongs_to_its_section(win, clip, music):
+    c = win.control
+    assert win.bar.isVisible() and not win.rail.isVisible()
+    c.play_paths([str(music / "Rock/Bob/Song.mp3")])
+    assert wait(lambda: c.active and c.duration)
+    for key in ("videos", "streaming", "settings"):
+        win.go(key)
+        assert not win.bar.isVisible() and win.rail.isVisible() and win.rail.title.full
+    win.go("music")
+    assert win.bar.isVisible() and not win.rail.isVisible()
+    win.open_paths([clip("clip.mkv")], add=False)
+    assert wait(lambda: c.video) and win.stack.currentWidget() is win.pages["playing"]
+    assert win.bar.isVisible() and win.pages["playing"].sections.isVisible() and win.pages["playing"].maximize.isVisible()
+    win.go("music")
+    assert not win.bar.isVisible() and win.rail.isVisible()         # a film's bar is not for the music page
+    win.rail_clicked("videos")
+    assert win.stack.currentWidget() is win.pages["playing"]
+    win.rail_clicked("videos")
+    assert win.stack.currentWidget() is win.pages["videos"]
+
+
+def test_row_buttons_and_folder_queue(win):
+    m, c = win.pages["music"], win.control
+    m.list.press(0, 1)                                              # + on the folder Pop
+    assert len(c.queue.items) == 2 and not c.active                 # it only adds
+    m._open_row(0)
+    m._open_row(0)
+    assert m.queue.isVisible() and m.queue.text() == " Add folder to queue"
+    m.queue.click()
+    assert len(c.queue.items) == 4
+    m.list.press(1, 0)                                              # play on the second song
+    assert wait(lambda: c.path.endswith("2 - Druga.mp3") and not c.paused and c.duration)
+    m.list.press(1, 0)
+    assert wait(lambda: c.paused)
+    box = m.list.buttons.box(m.list.visualRect(m.list.rows.index(0, 0)), 1).center()
+    n = len(c.queue.items)
+    QTest.mouseClick(m.list.viewport(), Qt.MouseButton.LeftButton, MOD.NoModifier, box)
+    assert len(c.queue.items) == n + 1
+    m.list.selectRow(0)
+    press(win, K.Key_Q)
+    assert len(c.queue.items) == n + 2
+    win.go("queue")
+    q = win.pages["queue"]
+    q.list.press(0, 1)                                              # in the queue the second button takes out
+    assert len(c.queue.items) == n + 1
+
+
+def test_artist_page_shows_who_it_is(win, monkeypatch):
+    from PySide6.QtCore import QBuffer, QIODevice
+    from PySide6.QtGui import QImage
+    from player import artists
+    im, buf = QImage(400, 300, QImage.Format.Format_RGB32), QBuffer()
+    im.fill(0xFFFF2E97)
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    im.save(buf, "PNG")
+    monkeypatch.setattr(artists, "picture", lambda name: bytes(buf.data()))
+    monkeypatch.setattr(artists, "about", lambda name: {"text": "Sings songs.", "short": "singer", "url": "https://en.wikipedia.org/wiki/X"})
+    m = win.pages["music"]
+    m.go(("artist", "Somebody"))
+    assert wait(lambda: m.banner.isVisible() and m.face.pm and m.bio.text() == "Sings songs.") and m.who.text() == "Singer"
 
 
 def test_drop(win, clip, music):
@@ -131,7 +194,7 @@ def test_drop(win, clip, music):
     win.go("queue")
     drop(win, clip("tone.wav"))
     assert wait(lambda: len(c.queue.items) == 3)
-    win.go("music")
+    win.nav_buttons["music"].click()
     win.last_open = 0
     drop(win, clip("clip.mkv"))
     assert wait(lambda: len(c.queue.items) == 1 and len(c.tracks_of("sub")) == 2)
@@ -162,9 +225,9 @@ def test_playlist_page(win, music):
     p = win.pages["playlists"]
     paths = [str(x) for x in sorted(music.rglob("*.mp3"))]
     win.playlists_changed(win.lib.new_playlist("Mine", paths))
-    p._reorder([0], 3)
+    p.list.reorder.emit([0], 3)
     assert titles(p.list) == ["Druga", "Song", "Prva"]
-    p._delete_rows([1])
+    p.list.delete.emit([1])
     assert titles(p.list) == ["Druga", "Prva"]
 
 
@@ -254,3 +317,23 @@ def test_open_with_registration_is_undone(monkeypatch):
     winapi.unregister()
     assert winapi.registered() is None and reg.keys[mp3] == {"VLC.mp3": ""}
     assert {k: v for k, v in reg.keys.items() if v} == {mp3: {"VLC.mp3": ""}, r"Software\RegisteredApplications": {"Other": "x"}}
+
+
+def test_queue_and_playlists_are_tabs_of_music(win, clip):
+    m = win.pages["music"]
+    assert set(win.nav_buttons) == {"music", "videos", "streaming", "settings"}
+    for key in ("queue", "playlists"):
+        win.go(key)
+        assert win.stack.currentWidget() is m and m.section == key and m.tabs[key].isChecked()
+        assert win.pages[key].isVisible() and win.nav_buttons["music"].isChecked()
+    m.go_back()
+    assert m.section is None and m.library.isVisible()
+    win.go("queue")
+    win.go("settings")
+    win.nav_buttons["music"].click()
+    assert m.section is None                        # the rail leads to the library
+    m.tab("songs")
+    assert m.section is None and m.tabs["songs"].isChecked()
+    win.set_theme()
+    win.go("playlists")
+    assert win.pages["playlists"].isVisible()

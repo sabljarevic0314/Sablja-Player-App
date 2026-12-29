@@ -3,11 +3,12 @@
 import hashlib
 import os
 import threading
+import time
 from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QSize, Qt, Signal
-from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSlider, QStyle, QStyleOptionSlider, QToolButton, QToolTip, QWidget
 
 from .. import frames, tags
@@ -49,6 +50,7 @@ class Covers(QObject):
         self.mem = OrderedDict()        # (path, size) -> QPixmap, or None for "has no cover"
         self.asked = set()
         self.closed = False
+        self.video_plays = False        # decoding other videos for their pictures waits until it is over
         COVERS.mkdir(parents=True, exist_ok=True)
 
     def get(self, path, size=SMALL):
@@ -83,7 +85,9 @@ class Covers(QObject):
             pic = frames.beside(path, 2 if size == "show" else 0)
             image = QImage(pic) if pic else QImage()
             if image.isNull():
-                with self.one_frame:                # decoding is heavy: one video at a time
+                with self.one_frame:                # decoding is heavy: one video at a time, and none while one is watched
+                    while self.video_plays and not self.closed:
+                        time.sleep(0.25)
                     image = (None if self.closed else frames.grab(path)) or QImage()
         else:
             data = tags.cover(path)
@@ -124,6 +128,20 @@ class Slider(QSlider):
         self.show_time = show_time
         self.setMouseTracking(show_time)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.ready = 0                      # how far a stream is loaded already
+
+    def set_ready(self, value):
+        if value != self.ready:
+            self.ready = value
+            self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.ready > self.value() and self.maximum() > 0:
+            a, b = (round(v / self.maximum() * (self.width() - 14)) + 14 for v in (self.value(), min(self.ready, self.maximum())))
+            c = QColor(P["accent2"])
+            c.setAlpha(110)
+            QPainter(self).fillRect(a, self.height() // 2 - 1, max(0, b - a), 3, c)
 
     def _at(self, x):
         opt = QStyleOptionSlider()
@@ -180,11 +198,42 @@ def button(text, slot, name=None, icon_name=None, primary=False):
     if primary or name:
         b.setObjectName("primary" if primary else name)
     if icon_name:
+        b.icon_name, b.primary = icon_name, primary
         b.setIcon(icon(icon_name, 16, P["on_accent"] if primary else None))
     b.setCursor(Qt.CursorShape.PointingHandCursor)
     b.setFocusPolicy(Qt.FocusPolicy.TabFocus)           # a click must not take the space bar from play/pause
     b.clicked.connect(lambda: slot())
     return b
+
+
+def tab(text, slot, icon_name=None):
+    """One of the tabs on top of a section."""
+    b = QPushButton(f" {text}" if icon_name else text, checkable=True, objectName="tab", cursor=Qt.CursorShape.PointingHandCursor)
+    b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    if icon_name:
+        b.tab_icon = icon_name
+        b.setIcon(icon(icon_name, 16, P["muted"], P["accent"]))
+    b.clicked.connect(lambda: slot())
+    return b
+
+
+def popup(menu, at):
+    """Show a menu and let it go afterwards; an empty one does not appear."""
+    if menu.actions():
+        menu.exec(at)
+    menu.deleteLater()
+
+
+def retheme(widget):
+    """Icons are drawn in the theme's colours: draw those of widget's buttons again."""
+    for b in widget.findChildren(QToolButton):
+        if hasattr(b, "px"):
+            set_icon(b, b.name)
+    for b in widget.findChildren(QPushButton):
+        if hasattr(b, "tab_icon"):
+            b.setIcon(icon(b.tab_icon, 16, P["muted"], P["accent"]))
+        if hasattr(b, "icon_name"):
+            b.setIcon(icon(b.icon_name, 14 if hasattr(b, "color") else 16, P["on_accent"] if b.primary else P[b.color] if hasattr(b, "color") else None))
 
 
 def label(text="", name=None, muted=False, wrap=False):

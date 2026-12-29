@@ -9,7 +9,7 @@ import threading
 import winreg
 from ctypes import wintypes
 
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QPoint
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
 from .config import APP_ID, APP_NAME, DATA
@@ -171,3 +171,71 @@ def _tell_explorer():
 
 def default_apps():
     os.startfile("ms-settings:defaultapps")
+
+
+# ---- windows
+def keep_on_top(hwnd, on):
+    """By the system call: Qt would make the window anew, and the picture's window inside it with it."""
+    user32.SetWindowPos(wintypes.HWND(hwnd), wintypes.HWND(-1 if on else -2), 0, 0, 0, 0, 0x0013)      # no move, no resize, no activation
+
+
+class Frame:
+    """The window draws its own title bar, and is an ordinary window to Windows all the same: snapping, resizing by the
+    edges, shadow and animations stay. window has top (the title bar), with grips(pos)."""
+    EDGE = 7
+
+    def __init__(self, window):
+        self.window, self.hwnd = window, int(window.winId())
+        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+        user32.SetWindowLongPtrW.argtypes = wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t
+        self.dress()
+
+    def dress(self):
+        style = user32.GetWindowLongPtrW(wintypes.HWND(self.hwnd), -16)
+        want = style | 0x00CF0000                       # caption, sizing border, system menu, minimise and maximise boxes
+        if want != style:
+            user32.SetWindowLongPtrW(self.hwnd, -16, want)
+            user32.SetWindowPos(wintypes.HWND(self.hwnd), None, 0, 0, 0, 0, 0x0037)     # only: work out the frame again
+
+    def handle(self, address):
+        """The answer to a Windows message, or None to leave it to Qt."""
+        msg = wintypes.MSG.from_address(address)
+        if msg.message == 0x0083 and msg.wParam and not self.window.isFullScreen():     # WM_NCCALCSIZE: no frame of Windows' own
+            if user32.IsZoomed(wintypes.HWND(self.hwnd)):               # a maximised window hangs over the screen's edges
+                r = wintypes.RECT.from_address(msg.lParam)
+                dpi = user32.GetDpiForWindow(wintypes.HWND(self.hwnd))
+                over = [user32.GetSystemMetricsForDpi(n, dpi) + user32.GetSystemMetricsForDpi(92, dpi) for n in (32, 33)]
+                r.left, r.right, r.top, r.bottom = r.left + over[0], r.right - over[0], r.top + over[1], r.bottom - over[1]
+            return 0
+        if msg.message == 0x0084 and not self.window.isFullScreen():                    # WM_NCHITTEST
+            return self.place(ctypes.c_short(msg.lParam & 0xFFFF).value, ctypes.c_short(msg.lParam >> 16 & 0xFFFF).value)
+        return None
+
+    def place(self, x, y):
+        r = wintypes.RECT()
+        user32.GetWindowRect(wintypes.HWND(self.hwnd), ctypes.byref(r))
+        ratio = self.window.devicePixelRatioF()
+        edge = round(self.EDGE * ratio)
+        if not user32.IsZoomed(wintypes.HWND(self.hwnd)):
+            side = 1 if x < r.left + edge else 2 if x >= r.right - edge else 0
+            if y < r.top + edge:
+                return 12 + side                        # top, its left corner, its right corner
+            if y >= r.bottom - edge:
+                return 15 + side
+            if side:
+                return 9 + side
+        c = wintypes.POINT(0, 0)
+        user32.ClientToScreen(wintypes.HWND(self.hwnd), ctypes.byref(c))
+        inside = QPoint(round((x - c.x) / ratio), round((y - c.y) / ratio))
+        return 2 if self.window.top.isVisible() and self.window.top.grips(self.window.top.mapFrom(self.window, inside)) else None
+
+
+def paint_frame(hwnd, caption, border, text):
+    """The title bar in the app's own colours ("#rrggbb"). Windows 11; older ones ignore it."""
+    try:
+        dwm = ctypes.WinDLL("dwmapi")
+        for what, color in ((35, caption), (34, border), (36, text)):
+            value = wintypes.DWORD(int(color[5:7] + color[3:5] + color[1:3], 16))
+            dwm.DwmSetWindowAttribute(wintypes.HWND(hwnd), what, ctypes.byref(value), 4)
+    except OSError:
+        pass
