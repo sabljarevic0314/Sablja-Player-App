@@ -166,6 +166,9 @@ class Control(QObject):
 
     def _loaded(self):
         self.failures = 0
+        # mpv tells only changes: the same song again (repeat one) has the same length and tracks, and is never reported
+        self.duration = self.engine.value("duration", self.duration)
+        self.tracks = self.engine.value("track-list", self.tracks)
         self.apply_sound()              # a video has no pitch of its own
         self.state_changed.emit()
 

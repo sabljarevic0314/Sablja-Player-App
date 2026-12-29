@@ -6,7 +6,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -337,3 +337,36 @@ def test_queue_and_playlists_are_tabs_of_music(win, clip):
     win.set_theme()
     win.go("playlists")
     assert win.pages["playlists"].isVisible()
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_slider_survives_repeat_one(win, clip, small):
+    """The same song again has the same length, which mpv does not report anew: the slider was left without a range."""
+    c = win.control
+    c.queue.repeat = "one"
+    win.open_paths([clip("tone.mp3")], add=False)
+    assert wait(lambda: c.active and c.duration > 1)
+    if small:
+        win.enter_mini()
+    player = win.mini if small else win.bar
+    starts = []
+    c.track_changed.connect(lambda: starts.append(1))
+
+    def drag(to):
+        s = player.seek
+        y = s.height() // 2
+        QTest.mousePress(s, Qt.MouseButton.LeftButton, pos=QPoint(10, y))
+        QTest.mouseMove(s, QPoint(int(s.width() * to), y))
+        QTest.mouseRelease(s, Qt.MouseButton.LeftButton, pos=QPoint(int(s.width() * to), y))
+
+    for n in range(1, 9):
+        assert wait(lambda: player.seek.maximum() > 1000), f"no range after {n - 1} repeats"
+        drag(0.93)
+        assert wait(lambda: len(starts) >= n), f"repeat {n} never came"
+    assert wait(lambda: player.seek.maximum() > 1000)
+    c.engine.set("pause", True)
+    assert wait(lambda: c.paused)
+    drag(0.5)
+    assert wait(lambda: abs(c.time / c.duration - 0.5) < 0.1)
+    if small:
+        win.mini.close()
