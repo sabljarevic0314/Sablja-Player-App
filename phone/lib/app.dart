@@ -3,21 +3,29 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
+import 'dart:ui' show FlutterView;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'addons.dart';
 import 'music.dart';
 import 'native.dart';
 import 'store.dart';
 
-const appVersion = '1.0.2';
+const appVersion = '1.0.3';
 
 late final Store store;
 late final Music music;
 final addons = AddonList();
 late final Posters posters;
+final appNavigator = GlobalKey<NavigatorState>();
+
+bool isPhone(FlutterView view) => view.physicalSize.shortestSide / view.devicePixelRatio < 600;
+
+/// The app itself stands upright on a phone; only videos lie sideways. A tablet turns as it likes.
+void turnBack() => SystemChrome.setPreferredOrientations(
+    WidgetsBinding.instance.platformDispatcher.views.every(isPhone) ? const [DeviceOrientation.portraitUp] : const []);
 
 /// Neon signs at night, or the same two inks printed on white.
 class Neon {

@@ -16,4 +16,4 @@ Tests, all without sound: `flutter test` in this folder, and `.\phone\tools\chec
 To release: raise the version in `pubspec.yaml` and `lib/app.dart`, build, and publish a GitHub release tagged
 `android-v<version>`. **Never mark it as the latest release**: the Windows app looks there for its own update.
 
-Not in it, unlike on Windows: downloads, mini player, visualiser and updates from inside the app.
+Not in it, unlike on Windows: downloads, a small window outside the app, visualiser and updates from inside the app.

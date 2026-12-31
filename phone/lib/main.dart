@@ -12,6 +12,7 @@ import 'music_page.dart';
 import 'settings_page.dart';
 import 'store.dart';
 import 'streaming_page.dart';
+import 'video_page.dart';
 import 'videos_page.dart';
 
 Future<void> main() async {
@@ -45,6 +46,7 @@ class _SabljaAppState extends State<SabljaApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => turnBack()); // by then the size of the screen is known
   }
 
   @override
@@ -56,6 +58,7 @@ class _SabljaAppState extends State<SabljaApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) store.flush(); // the phone may end the app without another word
+    if (state == AppLifecycleState.detached) openVideo.value?.close(); // its torrent ends with the app's window
   }
 
   @override
@@ -67,6 +70,8 @@ class _SabljaAppState extends State<SabljaApp> with WidgetsBindingObserver {
           theme: Neon.white.theme(Brightness.light),
           darkTheme: Neon.black.theme(Brightness.dark),
           themeMode: store.get('theme', 'Black') == 'White' ? ThemeMode.light : ThemeMode.dark,
+          navigatorKey: appNavigator,
+          builder: (_, page) => Stack(children: [page!, const MiniVideo()]),
           home: const Home(),
         ),
       );

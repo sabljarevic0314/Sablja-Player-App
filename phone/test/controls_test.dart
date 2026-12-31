@@ -2,7 +2,6 @@
 library;
 
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -11,27 +10,6 @@ import 'package:sablja_player/sources.dart';
 import 'package:sablja_player/video_page.dart';
 
 import 'video_stage.dart';
-
-/// A minute of silence, half a megabyte.
-Uint8List silence() {
-  const n = 60 * 8000;
-  final head = ByteData(44);
-  void text(int at, String s) => [for (final (i, c) in s.codeUnits.indexed) head.setUint8(at + i, c)];
-  text(0, 'RIFF');
-  head.setUint32(4, 36 + n, Endian.little);
-  text(8, 'WAVEfmt ');
-  head
-    ..setUint32(16, 16, Endian.little)
-    ..setUint16(20, 1, Endian.little)
-    ..setUint16(22, 1, Endian.little)
-    ..setUint32(24, 8000, Endian.little)
-    ..setUint32(28, 8000, Endian.little)
-    ..setUint16(32, 1, Endian.little)
-    ..setUint16(34, 8, Endian.little);
-  text(36, 'data');
-  head.setUint32(40, n, Endian.little);
-  return Uint8List.fromList([...head.buffer.asUint8List(), ...List.filled(n, 128)]);
-}
 
 void main() {
   setTheStage();
