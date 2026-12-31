@@ -12,7 +12,7 @@ import 'music.dart';
 import 'native.dart';
 import 'store.dart';
 
-const appVersion = '1.0.1';
+const appVersion = '1.0.2';
 
 late final Store store;
 late final Music music;

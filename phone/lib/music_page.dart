@@ -618,7 +618,9 @@ class _SeekBarState extends State<SeekBar> {
     return Row(children: [
       Text(clock(Duration(milliseconds: at.round()))),
       Expanded(
-        child: Slider(
+        child: SizedBox(
+          height: 48, // a slider takes all the height it is offered: over a video that was the whole screen, with every tap on it
+          child: Slider(
           value: most <= 0 ? 0 : at.clamp(0, most),
           max: most <= 0 ? 1 : most,
           onChanged: most <= 0
@@ -631,6 +633,7 @@ class _SeekBarState extends State<SeekBar> {
             setState(() => _held = null);
             widget.onSeek(Duration(milliseconds: v.round()));
           },
+          ),
         ),
       ),
       Text(clock(widget.of)),

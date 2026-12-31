@@ -96,7 +96,7 @@ class _VideoPageState extends State<VideoPage> {
       }),
     ]);
     AudioSession.instance.then((a) {
-      if (!mounted) return;
+      if (!mounted || _subs.isEmpty) return;
       _subs
         ..add(a.becomingNoisyEventStream.listen((_) => _player.pause()))
         ..add(a.interruptionEventStream.listen((e) => e.begin && e.type != AudioInterruptionType.duck ? _player.pause() : null));
@@ -179,6 +179,7 @@ class _VideoPageState extends State<VideoPage> {
     });
     try {
       await _player.stop();
+      if (old()) return;
       final place = store.progress[show.key];
       _from = from ?? (place is Map && place['ident'] == show.part && (place['pos'] as num) > 10 ? Duration(seconds: (place['pos'] as num).toInt()) : Duration.zero);
       var url = '';
@@ -212,6 +213,7 @@ class _VideoPageState extends State<VideoPage> {
         if (old()) return;
         _findSubtitles(mine);
       }
+      if (old()) return;
       setState(() {
         _note = show.streams ? 'Starting…' : '';
         _opened = DateTime.now();
@@ -324,8 +326,29 @@ class _VideoPageState extends State<VideoPage> {
     if (show.index >= 0 && show.index + 1 < show.count && (show.streams || show.videos[show.index].kind == 'series')) {
       _go(show.index + 1);
     } else {
-      Navigator.pop(context);
+      _leave();
     }
+  }
+
+  /// Closes this page and what lies over it, and never anything below: without the app's own page the screen is black.
+  void _leave() {
+    final route = ModalRoute.of(context);
+    if (route == null || !route.isActive || route.isFirst) return; // it is closing already
+    Navigator.of(context)
+      ..popUntil((r) => r == route)
+      ..pop();
+  }
+
+  /// The page is on its way out, and still there for a moment: what the video does now no longer matters.
+  void _left() {
+    _attempt++;
+    _hide?.cancel();
+    _watch?.cancel();
+    for (final s in _subs) {
+      s.cancel();
+    }
+    _subs.clear();
+    _player.pause();
   }
 
   Future<void> _look() async {
@@ -493,7 +516,9 @@ class _VideoPageState extends State<VideoPage> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => PopScope(onPopInvokedWithResult: (gone, _) => gone ? _left() : null, child: _screen(context));
+
+  Widget _screen(BuildContext context) {
     final size = store.get('sub_size', 100) / 100;
     return Theme(
       data: Neon.black.theme(Brightness.dark),
@@ -605,7 +630,7 @@ class _VideoPageState extends State<VideoPage> {
       shade(
         Alignment.topCenter,
         Row(children: [
-          IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: () => Navigator.pop(context)),
+          IconButton(tooltip: 'Back', icon: const Icon(Icons.arrow_back), onPressed: _leave),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
               Text(show.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.titleMedium?.copyWith(color: Colors.white)),
