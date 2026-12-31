@@ -14,6 +14,7 @@ import 'package:sablja_player/addons.dart';
 import 'package:sablja_player/app.dart';
 import 'package:sablja_player/main.dart';
 import 'package:sablja_player/music.dart';
+import 'package:sablja_player/music_page.dart';
 import 'package:sablja_player/store.dart';
 import 'package:sablja_player/video_page.dart';
 
@@ -23,12 +24,12 @@ const songs = [
   {'_id': 1, '_data': '/storage/emulated/0/Music/A/1.mp3', 'title': 'Đurđevdan', 'artist': 'Bijelo dugme', 'album': 'Ćiribiribela', 'album_id': 1, 'duration': 244000, 'track': 1},
   {'_id': 2, '_data': '/storage/emulated/0/Music/A/2.mp3', 'title': 'A song with a name that is much too long to fit on the screen of any phone', 'artist': '<unknown>', 'album': null, 'album_id': 2, 'duration': 61000, 'track': null},
 ];
-const videos = [
-  {'_id': 1, '_data': '/storage/emulated/0/Movies/Dark.S01E01.mkv', 'duration': 3000000},
-  {'_id': 2, '_data': '/storage/emulated/0/Movies/Dark.S01E02.mkv', 'duration': 3000000},
-  {'_id': 3, '_data': '/storage/emulated/0/Movies/The.Matrix.1999.1080p.mkv', 'duration': 8000000},
-  {'_id': 4, '_data': '/storage/emulated/0/DCIM/Camera/VID_1.mp4', 'duration': 9000},
+const films = [{'uri': 'content://x/3', 'name': 'The.Matrix.1999.1080p.mkv', 'grant': 'content://x/3'}];
+const folder = [
+  {'uri': 'content://t/2', 'name': 'Dark.S01E02.mkv', 'folder': 'Series', 'grant': 'content://t'},
+  {'uri': 'content://t/1', 'name': 'Dark.S01E01.mkv', 'folder': 'Series', 'grant': 'content://t'},
 ];
+final calls = <String>[];
 final answers = <String, Object>{
   '/manifest.json': {
     'id': 'demo', 'name': 'Demo lists', 'types': ['movie', 'series'], 'idPrefixes': ['tt'], 'resources': ['catalog', 'meta', 'stream'],
@@ -78,8 +79,8 @@ void main() {
     for (final name in ['com.ryanheise.audio_session', 'com.ryanheise.av_audio_session', 'com.ryanheise.android_audio_manager']) {
       binding.defaultBinaryMessenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
     }
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('sablja'), (call) async => switch (call.method) {
-          'permission' => true, 'songs' => songs, 'videos' => videos, 'torrentFacts' => {'peers': 3, 'rate': 1200000},
+    binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('sablja'), (call) async => switch ((calls..add(call.method)).last) {
+          'permission' => true, 'songs' => songs, 'pickVideos' => films, 'pickFolder' => folder, 'torrentFacts' => {'peers': 3, 'rate': 1200000},
           'torrentFiles' => throw PlatformException(code: 'failed', message: 'Nobody who shares this torrent could be reached.'),
           _ => null,
         });
@@ -91,12 +92,14 @@ void main() {
   tearDownAll(() async {
     await server.close(force: true);
     store.flush();
-    dir.deleteSync(recursive: true);
+    await removeAll(dir);
   });
 
   testWidgets('all screens', (tester) async {
     tester.view.devicePixelRatio = 2;
     tester.view.physicalSize = const Size(780, 1600);
+    // the clock at the top and three buttons at the bottom, drawn over the app as Android 15 does
+    tester.view.padding = tester.view.viewPadding = const FakeViewPadding(top: 60, bottom: 96);
     addTearDown(tester.view.reset);
     final frame = GlobalKey();
 
@@ -130,24 +133,69 @@ void main() {
     await settle();
     expect(find.byType(ListTile), findsOneWidget);
     await tap(find.byIcon(Icons.close));
-    for (final t in ['Albums', 'Artists', 'Folders', 'Playlists', 'Queue']) {
+    for (final t in ['Favourites', 'Albums', 'Artists', 'Folders', 'Playlists', 'Queue']) {
       await tap(find.text(t));
       expect(tester.takeException(), isNull, reason: t);
     }
+    // ---- the player: nothing of it below the phone's own buttons
+    const free = 800.0 - 48;
+    await tester.drag(find.byType(TabBar), const Offset(600, 0));
+    await tap(find.text('Songs'));
+    await tap(find.text('Đurđevdan'));
+    expect(find.byType(MusicBar), findsOneWidget);
+    await tap(find.byType(MusicBar));
+    await shot('2-player');
+    for (final tip in ['Shuffle', 'Previous', 'Next', 'Add to a playlist']) {
+      expect(tester.getRect(find.byTooltip(tip).last).bottom, lessThanOrEqualTo(free), reason: tip);
+    }
+    await tap(find.descendant(of: find.byType(NowPlaying), matching: find.byTooltip('Add to favourites')));
+    expect(store.get<List>('favourites', const []), [1]);
+    await tap(find.text('Speed and EQ'));
+    await tap(find.text('Bass'));
+    await tester.tapAt(tester.getTopLeft(find.byType(Slider).at(1)) + const Offset(24, 24));
+    await shot('3-sound');
+    expect(music.eq.first, 6);
+    expect(music.speed, lessThan(1));
+    expect(tester.getRect(find.text('16k')).bottom, lessThanOrEqualTo(free));
+    final band = find.descendant(of: find.byType(RotatedBox), matching: find.byType(Slider)).at(5);
+    await tester.drag(band, const Offset(0, -60));
+    await settle();
+    expect(music.eq[5], greaterThan(3), reason: 'a band follows the finger upwards');
+    music.tune(speed: 1, eq: [...eqPresets['Flat']!]);
+    await tap(find.byTooltip('Close'));
+    Navigator.of(tester.element(find.byType(NowPlaying))).pop();
+    await settle();
+
+    // ---- videos: empty until the user adds some
     await tap(find.text('Videos'));
-    await shot('2-videos');
+    expect((find.byType(MusicBar).evaluate().length, find.byType(SmallBar).evaluate().length), (0, 1));
+    expect(tester.getSize(find.byType(SmallBar)).height, lessThan(42));
+    expect(find.textContaining('No movies yet'), findsOneWidget);
+    expect(calls.where((c) => c.contains('ideo')), isEmpty, reason: 'nothing is looked for by itself');
+    await tap(find.text('Add'));
+    await tap(find.text('Choose videos'));
+    await shot('4-videos');
     expect(find.textContaining('The Matrix (1999)'), findsOneWidget);
     await tap(find.text('Series'));
+    await tap(find.text('Add'));
+    await tap(find.text('Choose a folder'));
     expect(find.text('2 episodes'), findsOneWidget);
-    await tap(find.text('Clips'));
-    expect(find.text('0:09'), findsOneWidget);
+    await tap(find.text('Dark'));
+    expect(tester.getTopLeft(find.text('S01E01')).dy, lessThan(tester.getTopLeft(find.text('S01E02')).dy));
+    await tester.pageBack();
+    await settle();
+    await tap(find.byTooltip('More').last);
+    await tap(find.textContaining('Take out of the list'));
+    expect((store.maps('videos').length, calls.where((c) => c == 'forget').length), (1, 1));
 
     await tap(find.text('Streaming'));
     await tap(find.text('Movies').last);
-    await shot('3-streaming');
+    await shot('5-streaming');
     expect(find.text('Film number 1'), findsOneWidget);
     await tap(find.text('Film number 1'));
-    await shot('4-title');
+    await shot('6-title');
+    expect(find.text('Choose a source'), findsOneWidget);
+    expect(calls, contains('torrentWarm'));
     expect(find.text('3 sources'), findsOneWidget);
     await tester.drag(find.byType(CustomScrollView).last, const Offset(0, -400));
     await tap(find.text('1080p 1'));
@@ -158,22 +206,31 @@ void main() {
     await tap(find.widgetWithText(ChoiceChip, 'Series'));
     await tap(find.text('A series'));
     await tap(find.text('Season 2'));
-    await shot('5-series');
-    expect(find.text('3.  Episode name 3'), findsOneWidget);
+    await shot('7-series');
+    await tap(find.text('3.  Episode name 3'));
+    expect(find.byType(VideoPage), findsNothing, reason: 'a source is chosen first');
+    expect(find.text('Choose a source'), findsOneWidget);
+    await tester.pageBack();
+    await settle();
+    await tap(find.textContaining('Play S1 E1'));
+    expect(find.byType(VideoPage), findsNothing);
+    expect(find.text('Choose a source'), findsOneWidget);
+    await tester.pageBack();
+    await settle();
     await tester.pageBack();
     await settle();
     await tap(find.byTooltip('Add-ons'));
-    await shot('6-addons');
+    await shot('8-addons');
     expect(find.text('Torrentio'), findsOneWidget);
     await tester.pageBack();
     await settle();
     await tap(find.text('Settings'));
-    await shot('7-settings');
+    await shot('9-settings');
     await tap(find.text('Colours'));
     await tap(find.text('The same on white'));
-    await shot('8-white');
+    await shot('A-white');
     await tap(find.text('Music'));
-    await shot('9-white-songs');
+    await shot('B-white-songs');
     store.set('theme', 'Black');
     await tester.pumpWidget(const SizedBox());
     await settle();

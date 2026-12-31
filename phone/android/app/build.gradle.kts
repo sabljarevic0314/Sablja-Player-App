@@ -24,7 +24,18 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        externalNativeBuild { cmake { abiFilters("arm64-v8a") } }
     }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
+
+    // the player brings its engine for three kinds of processor; the app runs on one
+    packaging { jniLibs { excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**") } }
 
     buildTypes {
         release {

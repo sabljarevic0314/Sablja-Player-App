@@ -29,6 +29,7 @@ class Show {
   String ident;
   List<Source>? sources; // null: they are still to be looked for
   int source; // -1: the best one
+  String size = ''; // of the source in use: the next episode gets the same
   final tried = <int>{};
   bool hunting = false; // after "Try another source", one that does not start is followed by the next by itself
 
@@ -36,9 +37,9 @@ class Show {
   int get count => streams ? page!.episodes.length : videos.length;
   Episode? get episode => streams && index >= 0 ? page!.episodes[index] : null;
   String get title => !streams
-      ? (videos[index].title.isEpisode ? '${videos[index].title.name}  ·  ${videos[index].label}' : videos[index].label)
+      ? (videos[index].title.isEpisode ? '${videos[index].show}  ·  ${videos[index].label}' : videos[index].label)
       : episode == null ? page!.name : '${page!.name}  ·  ${episode!.label}';
-  String get key => streams ? page!.id : 'file:${videos[index].path}';
+  String get key => streams ? page!.id : 'file:${videos[index].uri}';
   String get part => streams ? ident : '';
 }
 
@@ -91,7 +92,7 @@ class _VideoPageState extends State<VideoPage> {
       s.tracks.listen((_) => _languages()),
       s.error.listen((e) {
         debugPrint('Video: $e');
-        if (!_started && (e.contains('Failed to open') || e.contains('Failed to recognize'))) _fail('This source could not be opened.');
+        if (!_started && (e.contains('Failed to open') || e.contains('Failed to recognize'))) _fail(show.streams ? 'This source could not be opened.' : 'This video could not be opened.');
       }),
     ]);
     AudioSession.instance.then((a) {
@@ -100,6 +101,7 @@ class _VideoPageState extends State<VideoPage> {
         ..add(a.becomingNoisyEventStream.listen((_) => _player.pause()))
         ..add(a.interruptionEventStream.listen((e) => e.begin && e.type != AudioInterruptionType.duck ? _player.pause() : null));
     });
+    if (show.streams) Native.wifi(true).catchError((Object _) {});
     _watch = Timer.periodic(const Duration(seconds: 1), (_) => _look());
     _open();
     _wake();
@@ -118,7 +120,10 @@ class _VideoPageState extends State<VideoPage> {
       s.cancel();
     }
     _player.dispose();
-    if (show.streams) Native.torrentStop().catchError((Object _) {});
+    if (show.streams) {
+      Native.torrentStop().catchError((Object _) {});
+      Native.wifi(false).catchError((Object _) {});
+    }
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     SystemChrome.setPreferredOrientations(const []);
     super.dispose();
@@ -131,6 +136,35 @@ class _VideoPageState extends State<VideoPage> {
   Future<void> _set(String name, String value) async {
     final p = _player.platform;
     if (p is NativePlayer) await p.setProperty(name, value);
+  }
+
+  static const _mb = 1024 * 1024;
+
+  /// How much is read before it is needed, and how long is waited after running dry: a few seconds at once are better
+  /// than stuttering from piece to piece.
+  Future<void> _buffer() async {
+    final web = show.streams && !_torrent;
+    for (final MapEntry(:key, :value) in {
+      'cache-on-disk': 'no', // the library's own choice would write a whole stream to the phone
+      'demuxer-max-bytes': '${(web ? 128 : 64) * _mb}',
+      'demuxer-max-back-bytes': '${(web ? 32 : 16) * _mb}',
+      'cache-pause-initial': show.streams ? 'yes' : 'no',
+      'cache-pause-wait': web ? '3' : '2',
+      'stream-buffer-size': '1MiB',
+      'network-timeout': _torrent ? '250' : '30',
+      // a dropped connection is taken up again
+      'stream-lavf-o': web ? 'reconnect=1,reconnect_streamed=1,reconnect_delay_max=8' : '',
+      'load-unsafe-playlists': show.streams ? 'no' : 'yes', // an open file of the phone counts as one
+    }.entries) {
+      await _set(key, value);
+    }
+  }
+
+  /// All add-ons' sources, or after eight seconds those that are there: one slow add-on must not hold up the episode.
+  Future<List<Source>> _find() async {
+    var got = <Source>[];
+    final all = findSources(addons.all, show.page!, show.ident, some: (rows, _) => got = rows);
+    return all.timeout(const Duration(seconds: 8), onTimeout: () => got.any((s) => s.plays) ? got : all);
   }
 
   Future<void> _open({Duration? from}) async {
@@ -147,15 +181,21 @@ class _VideoPageState extends State<VideoPage> {
       await _player.stop();
       final place = store.progress[show.key];
       _from = from ?? (place is Map && place['ident'] == show.part && (place['pos'] as num) > 10 ? Duration(seconds: (place['pos'] as num).toInt()) : Duration.zero);
-      var url = show.streams ? '' : show.videos[show.index].path;
+      var url = '';
+      if (!show.streams) {
+        _torrent = false;
+        final uri = show.videos[show.index].uri;
+        url = uri.startsWith('content:') ? 'fdclose://${await Native.openVideo(uri)}' : uri;
+      }
       var headers = const <String, String>{};
       if (show.streams) {
-        final all = show.sources ??= await findSources(addons.all, show.page!, show.ident);
+        final all = show.sources ??= await _find();
         if (old()) return;
-        if (show.source < 0) show.source = choose(all, store.get('stream_quality', 'all'), store.get('stream_seeders', 0));
+        if (show.source < 0) show.source = choose(all, show.size.isEmpty ? store.get('stream_quality', 'all') : show.size, store.get('stream_seeders', 0));
         if (show.source < 0) return _fail('None of your add-ons has a source for this title.', false);
         show.tried.add(show.source);
         final source = all[show.source];
+        show.size = source.size;
         _torrent = source.direct == null;
         if (_torrent) {
           setState(() => _note = 'Finding people who share it…');
@@ -179,8 +219,7 @@ class _VideoPageState extends State<VideoPage> {
       final audio = languages[store.get('audio_lang', '')], subs = languages[store.get('sub_lang', '')];
       await _set('alang', audio?.join(',') ?? '');
       await _set('slang', subs?.join(',') ?? '');
-      await _set('cache-on-disk', 'no'); // the library's own choice would write a whole stream to the phone
-      await _set('network-timeout', _torrent ? '250' : '30');
+      await _buffer();
       _subDelay = 0;
       await _set('sub-delay', '0');
       await (await AudioSession.instance).setActive(true);
@@ -188,7 +227,7 @@ class _VideoPageState extends State<VideoPage> {
       await _player.open(Media(url, httpHeaders: headers.isEmpty ? null : headers, start: _from > Duration.zero ? _from : null));
       if (_speed != 1) await _player.setRate(_speed);
     } on PlatformException catch (e) {
-      if (!old()) _fail(e.message ?? 'This source could not be opened.');
+      if (!old()) _fail(show.streams ? e.message ?? 'This source could not be opened.' : 'This video could not be opened. It may have been moved or deleted.');
     } on Exception catch (e) {
       if (!old()) _fail('This could not be opened. $e');
     }
@@ -255,7 +294,7 @@ class _VideoPageState extends State<VideoPage> {
       _wake();
     }
     _last = p;
-    if (DateTime.now().difference(_saved) > const Duration(seconds: 5)) _keepPlace();
+    if (DateTime.now().difference(_saved) > const Duration(seconds: 10)) _keepPlace();
   }
 
   void _keepPlace() {
@@ -282,7 +321,7 @@ class _VideoPageState extends State<VideoPage> {
     }
     if (whole > Duration.zero) _last = whole;
     _keepPlace();
-    if (show.index >= 0 && show.index + 1 < show.count && (show.streams || show.videos[show.index].title.isEpisode)) {
+    if (show.index >= 0 && show.index + 1 < show.count && (show.streams || show.videos[show.index].kind == 'series')) {
       _go(show.index + 1);
     } else {
       Navigator.pop(context);
@@ -551,7 +590,7 @@ class _VideoPageState extends State<VideoPage> {
                 gradient: LinearGradient(
                     begin: at, end: at == Alignment.topCenter ? Alignment.bottomCenter : Alignment.topCenter,
                     colors: const [Color(0xcc000000), Color(0x00000000)])),
-            child: SafeArea(top: at == Alignment.topCenter, bottom: false, child: Padding(padding: const EdgeInsets.all(8), child: child)),
+            child: SafeArea(top: at == Alignment.topCenter, bottom: at == Alignment.bottomCenter, child: Padding(padding: const EdgeInsets.all(8), child: child)),
           ),
         );
     IconButton tool(String tip, IconData icon, VoidCallback what) => IconButton(

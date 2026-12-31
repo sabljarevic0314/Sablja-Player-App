@@ -24,6 +24,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "flutter build apk failed" }
     Copy-Item -Force build\app\outputs\flutter-apk\app-release.apk "..\dist\SabljaPlayer-$ver.apk"
 } finally {
-    if (-not $Keep) { Remove-Item -Recurse -Force build, android\.gradle, android\build -ErrorAction SilentlyContinue }
+    if (-not $Keep) { Remove-Item -Recurse -Force build, android\.gradle, android\build, android\.kotlin, android\app\.cxx -ErrorAction SilentlyContinue }
 }
 Write-Host "Done: dist\SabljaPlayer-$ver.apk" -ForegroundColor Green

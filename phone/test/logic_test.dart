@@ -3,7 +3,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter_test/flutter_test.dart' hide matches;
+import 'package:media_kit/media_kit.dart' show Media;
 import 'package:sablja_player/addons.dart';
+import 'package:sablja_player/app.dart' show sweep;
+import 'package:sablja_player/native.dart';
 import 'package:sablja_player/play_queue.dart';
 import 'package:sablja_player/sources.dart';
 import 'package:sablja_player/store.dart';
@@ -201,5 +204,42 @@ void main() {
     expect((s.progress['u'] as Map)['pos'], 0);
     f.writeAsStringSync('{broken');
     expect(Store(f).get('a', 5), 5);
+  });
+
+  test('left-over helper files go, and nothing else does', () async {
+    final dir = Directory.systemTemp.createTempSync('sablja');
+    try {
+      final junk = ['679d636d-388b-477f-937e-844da8bf0285', 'com.alexmercerind.media_kit.NativeReferenceHolder.12'], own = ['settings.json', 'posters', '679d636d'];
+      for (final n in [...junk, ...own]) {
+        File('${dir.path}/$n').writeAsStringSync('x');
+      }
+      await sweep([dir, Directory('${dir.path}/none')]);
+      expect({for (final f in dir.listSync()) f.uri.pathSegments.last}, own.toSet());
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('settings written in the background are complete, the last ones win', () async {
+    final dir = Directory.systemTemp.createTempSync('sablja');
+    try {
+      final store = Store(File('${dir.path}/s.json'))..set('a', 1);
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(Store(File('${dir.path}/s.json')).get('a', 0), 1);
+      store
+        ..set('a', 2)
+        ..flush();
+      expect(Store(File('${dir.path}/s.json')).get('a', 0), 2);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  });
+
+  test('added videos: a series by its name or its folder, and the address the player is given', () {
+    LocalVideo v(String name, [String folder = '']) => LocalVideo({'uri': 'content://x', 'name': name, 'folder': folder, 'kind': 'series'});
+    expect(v('Dark.S01E02.1080p.mkv', 'Downloads').show, 'Dark');
+    expect(v('Part one.mkv', 'My series').show, 'My series');
+    expect(v('Part one.mkv').show, 'Part one');
+    expect(Media('fdclose://12').uri, 'fdclose://12', reason: 'the library must not change it');
   });
 }

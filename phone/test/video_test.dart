@@ -47,9 +47,9 @@ void main() {
     store = Store(File('${dir.path}/s.json'));
     music = Music(store);
   });
-  tearDownAll(() {
+  tearDownAll(() async {
     store.flush();
-    dir.deleteSync(recursive: true);
+    await removeAll(dir);
   });
 
   Future<void> until(WidgetTester tester, bool Function() what, String why) async {
@@ -74,7 +74,7 @@ void main() {
     for (final n in [1, 2]) {
       File('../tests/clips/tone.flac').copySync('${dir.path}/Show S01E0$n.mkv');
     }
-    final videos = [for (final n in [1, 2]) LocalVideo({'_id': n, '_data': '${dir.path}/Show S01E0$n.mkv'.replaceAll(r'\', '/')})];
+    final videos = [for (final n in [1, 2]) LocalVideo({'uri': '${dir.path}/Show S01E0$n.mkv'.replaceAll(r'\', '/'), 'name': 'Show S01E0$n.mkv', 'kind': 'series'})];
     final two = Show.local(videos, 0);
     await show(tester, two);
     await until(tester, () => find.byTooltip('Pause').evaluate().isNotEmpty, 'it plays');
@@ -83,7 +83,7 @@ void main() {
     await until(tester, () => find.byTooltip('Pause').evaluate().isNotEmpty && find.textContaining('S01E02').evaluate().isNotEmpty, 'it plays too');
     await until(tester, () => find.text('open').evaluate().isNotEmpty, 'the page closes after the last one');
     for (final v in videos) {
-      expect((store.progress['file:${v.path}'] as Map?)?['pos'], 0, reason: 'seen to the end');
+      expect((store.progress['file:${v.uri}'] as Map?)?['pos'], 0, reason: 'seen to the end');
     }
     expect(tester.takeException(), isNull);
     // ---- a source that fails is told, and the next one plays. In the same test: the video library belongs to its first one
@@ -107,8 +107,13 @@ void main() {
     await until(tester, () => what.source == 2 && find.byTooltip('Pause').evaluate().isNotEmpty, 'the third is reached over the second');
     await until(tester, () => find.text('open').evaluate().isNotEmpty, 'it ends');
     expect(store.maps('recent').single['name'], 'A film');
-    expect(calls, contains('torrentStop'));
+    expect(calls, containsAll(['torrentStop', 'wifi']));
     expect(tester.takeException(), isNull);
     await tester.runAsync(() => server.close(force: true));
+    // the player library deletes its helper files five seconds after opening and lets go of a video five after closing
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
   }, timeout: const Timeout(Duration(seconds: 50)));
 }

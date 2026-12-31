@@ -18,6 +18,15 @@ class Entry {
   final Song song;
 }
 
+const eqBands = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
+const eqPresets = {
+  'Flat': [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  'Bass': [6, 5, 4, 2, 0, 0, 0, 0, 0, 0],
+  'Treble': [0, 0, 0, 0, 0, 1, 2, 4, 5, 6],
+  'Voice': [-3, -2, -1, 1, 3, 4, 3, 2, 0, -1],
+  'Loud': [5, 4, 2, 0, -1, -1, 0, 2, 4, 5],
+};
+
 class Music extends BaseAudioHandler with ChangeNotifier {
   Music(this.store) {
     queued.repeat = Repeat.values.asNameMap()[store.get('repeat', 'off')] ?? Repeat.off;
@@ -39,6 +48,7 @@ class Music extends BaseAudioHandler with ChangeNotifier {
       }
     });
     unawaited(_session());
+    unawaited(_do(_sound));
   }
 
   final Store store;
@@ -128,6 +138,7 @@ class Music extends BaseAudioHandler with ChangeNotifier {
       processingState: song == null ? AudioProcessingState.idle : AudioProcessingState.ready,
       playing: playing,
       updatePosition: position.value,
+      speed: speed,
     ));
     notifyListeners();
   }
@@ -145,6 +156,63 @@ class Music extends BaseAudioHandler with ChangeNotifier {
         await _putNext();
         _changed();
       });
+
+  // ---- how it sounds
+  late double speed = store.get<num>('music_speed', 1).toDouble().clamp(.5, 2);
+  late bool deeper = store.get('music_deeper', false); // slower also sounds deeper, as with a record
+  late List<int> eq = () {
+    final kept = store.get<List>('music_eq', const []);
+    return [for (var i = 0; i < eqBands.length; i++) kept.length == eqBands.length && kept[i] is num ? (kept[i] as num).toInt().clamp(-12, 12) : 0];
+  }();
+  final _sounds = <String, String>{};
+  Timer? _tuning;
+
+  /// What the engine is told: its names and values.
+  @visibleForTesting
+  Map<String, String> get sound {
+    final bands = [for (final (i, hz) in eqBands.indexed) if (eq[i] != 0) 'equalizer=f=$hz:t=o:w=1.2:g=${eq[i]}'];
+    return {
+      'audio-pitch-correction': deeper ? 'no' : 'yes',
+      // the equaliser takes only some kinds of sound, and the phone's engine lacks the filter that would convert them
+      'af': bands.isEmpty ? '' : 'format=format=floatp,lavfi=[${bands.join(',')}]',
+      'speed': speed.toStringAsFixed(2),
+    };
+  }
+
+  Future<void> _sound() async {
+    final engine = _player.platform;
+    if (engine is! NativePlayer) return;
+    for (final e in sound.entries) {
+      if (_sounds[e.key] == e.value) continue; // setting the same filter again would click
+      _sounds[e.key] = e.value;
+      await engine.setProperty(e.key, e.value);
+    }
+  }
+
+  void tune({double? speed, bool? deeper, List<int>? eq}) {
+    this.speed = speed ?? this.speed;
+    this.deeper = deeper ?? this.deeper;
+    this.eq = eq ?? this.eq;
+    store
+      ..set('music_speed', this.speed, quiet: true)
+      ..set('music_deeper', this.deeper, quiet: true)
+      ..set('music_eq', this.eq, quiet: true);
+    _tuning ??= Timer(const Duration(milliseconds: 120), () {
+      _tuning = null;
+      _do(_sound);
+      _tell();
+    });
+    notifyListeners();
+  }
+
+  // ---- favourites
+  List<int> get favourites => [for (final i in store.get<List>('favourites', const [])) if (i is num) i.toInt()];
+  bool liked(Song s) => favourites.contains(s.id);
+  void like(Song s) {
+    final all = favourites;
+    store.set('favourites', all.contains(s.id) ? [...all.where((i) => i != s.id)] : [s.id, ...all]);
+    notifyListeners();
+  }
 
   // ---- for the screens
   void playAll(List<Song> songs, [int start = 0]) {
@@ -261,6 +329,9 @@ class Music extends BaseAudioHandler with ChangeNotifier {
 
   @override
   Future<void> onTaskRemoved() => stop();
+
+  @visibleForTesting
+  PlatformPlayer? get engine => _player.platform;
 
   /// The song of which the player really has the sound; for tests.
   @visibleForTesting

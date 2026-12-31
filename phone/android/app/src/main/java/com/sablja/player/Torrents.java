@@ -29,11 +29,13 @@ import java.util.regex.Pattern;
 import org.libtorrent4j.AddTorrentParams;
 import org.libtorrent4j.AlertListener;
 import org.libtorrent4j.FileStorage;
+import org.libtorrent4j.PeerInfo;
 import org.libtorrent4j.PieceIndexBitfield;
 import org.libtorrent4j.Priority;
 import org.libtorrent4j.SessionManager;
 import org.libtorrent4j.SessionParams;
 import org.libtorrent4j.SettingsPack;
+import org.libtorrent4j.TcpEndpoint;
 import org.libtorrent4j.TorrentFlags;
 import org.libtorrent4j.TorrentHandle;
 import org.libtorrent4j.TorrentInfo;
@@ -56,14 +58,22 @@ public final class Torrents implements Closeable {
             "udp://open.stealth.si:80/announce", "udp://tracker.torrent.eu.org:451/announce",
             "udp://exodus.desync.com:6969/announce"};
     private static final long MB = 1024 * 1024;
+    private static final int TRICKLE = 16 * 1024;   // bytes a second
+    private static final long IDLE = 5 * 60_000_000_000L;
 
     // bytes; a test makes them small
     long urgent = 8 * MB;           // asked for with a deadline, in front of the place being read
     long ahead = 160 * MB;          // fetched at most in front of that place
-    long behind = 48 * MB;          // stays for a short jump back
-    long spare = 384 * MB;          // what else may gather before it is taken off the phone
+    long margin = 32 * MB;          // wanted beyond that, but only at a trickle: who wants nothing more is sent away by the others
+    long behind = 32 * MB;          // stays for a short jump back
+    long spare = 160 * MB;          // what else may gather before it is taken off the phone
     long tail = 4 * MB;             // mkv and mp4 keep their seek index at the end: fetched with the start
     String listen = "0.0.0.0:0";
+    boolean lookAround = true;      // for others on the same Wi-Fi and in the network at large; off in a test
+    Puncher puncher;                // null: what stays is copied to a new file instead
+
+    /** Gives the storage back what lies between two places of a file, whose size stays. */
+    interface Puncher { void punch(File file, long start, long end) throws IOException; }
 
     private final File root;
     private final String secret = UUID.randomUUID().toString().replace("-", "");    // other apps can reach the port too
@@ -81,7 +91,11 @@ public final class Torrents implements Closeable {
     private int file = -1;
     private int at;
     private long lonely;
-    private int trims;
+    private int trims, tries;
+    private List<TcpEndpoint> again;                // to be connected to again after a trim
+    private int reach = -1;                         // the last piece wanted now, past the end of the stretch when that is full
+    private boolean slow, utp;
+    private long quiet = System.nanoTime();         // since when no torrent is in use
 
     /** What is known about the torrent, copied: libtorrent4j's own object points into memory that goes with the torrent. */
     private static final class Facts {
@@ -112,6 +126,15 @@ public final class Torrents implements Closeable {
             for (int p = 0; hashes != null && p < pieces; p++) hashes[p] = hex(ti.hashForPiece(p).toHex());
         }
 
+        boolean right(int piece, byte[] data) {
+            if (hashes == null) return true;
+            try {
+                return Arrays.equals(MessageDigest.getInstance("SHA-1").digest(data), hashes[piece]);
+            } catch (java.security.NoSuchAlgorithmException e) {
+                return true;
+            }
+        }
+
         private static byte[] hex(String s) {
             byte[] out = new byte[s.length() / 2];
             for (int i = 0; i < out.length; i++) out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
@@ -124,6 +147,17 @@ public final class Torrents implements Closeable {
         wipe(root);                                 // what a killed app left behind
     }
 
+    /** Find the way into the network before it is needed: that takes seconds of its own. */
+    public void warm() throws IOException {
+        synchronized (lock) {
+            begin();
+            quiet = System.nanoTime();
+        }
+    }
+
+    /** The app ends now: the files go at once, without waiting for anybody. What is still open goes with the process. */
+    public void vanish() { wipe(root); }
+
     private static void wipe(File f) {
         File[] inside = f.listFiles();
         if (inside != null) for (File x : inside) wipe(x);
@@ -132,11 +166,14 @@ public final class Torrents implements Closeable {
 
     private void begin() throws IOException {
         if (closed) throw new IOException("Closed");
-        if (session != null) return;
+        if (session != null) {
+            if (session.isPaused()) session.resume();
+            return;
+        }
         SettingsPack s = new SettingsPack();
         s.listenInterfaces(listen);
-        s.setEnableDht(true);
-        s.setEnableLsd(true);
+        s.setEnableDht(lookAround);
+        s.setEnableLsd(lookAround);
         s.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false);
         s.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false);
         // start quickly: ask every tracker at once, connect to many, give up early on slow ones
@@ -145,15 +182,18 @@ public final class Torrents implements Closeable {
         s.setBoolean(settings_pack.bool_types.strict_end_game_mode.swigValue(), false);
         s.setBoolean(settings_pack.bool_types.smooth_connects.swigValue(), false);
         s.setBoolean(settings_pack.bool_types.close_redundant_connections.swigValue(), false);
-        s.setInteger(settings_pack.int_types.connection_speed.swigValue(), 60);
-        s.setInteger(settings_pack.int_types.torrent_connect_boost.swigValue(), 60);
+        s.setInteger(settings_pack.int_types.connection_speed.swigValue(), 100);
+        s.setInteger(settings_pack.int_types.torrent_connect_boost.swigValue(), 100);
         s.setInteger(settings_pack.int_types.peer_connect_timeout.swigValue(), 7);
         s.setInteger(settings_pack.int_types.request_timeout.swigValue(), 10);
-        s.setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 10);
+        s.setInteger(settings_pack.int_types.min_reconnect_time.swigValue(), 1);
         s.setInteger(settings_pack.int_types.request_queue_time.swigValue(), 1);
-        s.connectionsLimit(120);
+        // it stalls at times, also with the last blocks of a piece; switched on for a torrent nobody can be reached for otherwise
+        s.setBoolean(settings_pack.bool_types.enable_outgoing_utp.swigValue(), false);
+        s.setInteger(settings_pack.int_types.max_failcount.swigValue(), 6);
+        s.connectionsLimit(200);
         SessionParams p = new SessionParams(s);
-        p.setPosixDiskIO();                         // written at once: a piece that counts as had really is in the file
+        p.setDefaultDiskIO();                       // on threads of its own; a piece may count as had before it is in the file
         SessionManager m = new SessionManager(false);
         m.addListener(new AlertListener() {
             @Override public int[] types() { return new int[]{AlertType.TORRENT_REMOVED.swig()}; }
@@ -177,7 +217,13 @@ public final class Torrents implements Closeable {
         t.start();
     }
 
-    private TorrentHandle add(boolean[] have) throws IOException {
+    private void utp(boolean on) {
+        if (utp == on) return;
+        utp = on;
+        session.applySettings(new SettingsPack().setBoolean(settings_pack.bool_types.enable_outgoing_utp.swigValue(), on));
+    }
+
+    private TorrentHandle add(boolean[] have, List<TcpEndpoint> people) throws IOException {
         AddTorrentParams p = AddTorrentParams.parseMagnetUri(magnet);
         LinkedHashSet<String> trackers = new LinkedHashSet<>(p.getTrackers());
         trackers.addAll(Arrays.asList(TRACKERS));
@@ -192,6 +238,10 @@ public final class Torrents implements Closeable {
             p.piecePriorities(wanted());
         } else {
             p.setDownloadLimit((int) (4 * MB));     // until it is known which file is meant
+        }
+        if (people != null) {
+            people.addAll(p.peers());               // some links name a few themselves
+            p.peers(people);
         }
         if (have != null) {
             bitfield bits = new bitfield(have.length, false);
@@ -224,10 +274,11 @@ public final class Torrents implements Closeable {
             begin();
             if (!id.equals(key) || handle == null) {
                 drop();
+                utp(false);
                 key = id;
                 magnet = link;
                 folder = new File(root, id.replaceAll("[^a-zA-Z0-9]", "_"));
-                handle = add(null);
+                handle = add(null, null);
             }
             handle.resume();
             lonely = System.nanoTime();
@@ -261,6 +312,8 @@ public final class Torrents implements Closeable {
             if (info == null || index < 0 || index >= info.sizes.length) throw new IOException("Choose the source again.");
             file = index;
             at = first();
+            reach = until();
+            slow = false;
             handle.prioritizePieces(wanted());
             handle.setDownloadLimit(0);
             handle.resume();
@@ -283,10 +336,12 @@ public final class Torrents implements Closeable {
         remove(handle);
         handle = null;
         info = null;
+        again = null;
         file = -1;
         key = null;
         if (folder != null) wipe(folder);
         folder = null;
+        quiet = System.nanoTime();
     }
 
     /** The player waits for data: look for more people now. */
@@ -339,36 +394,65 @@ public final class Torrents implements Closeable {
     private Priority[] wanted() {
         Priority[] out = Priority.array(Priority.IGNORE, info.pieces);
         if (file < 0) return out;
-        for (int p = at; p <= until(); p++) out[p] = Priority.DEFAULT;
+        for (int p = at; p <= Math.max(reach, until()); p++) out[p] = Priority.DEFAULT;
         for (int p = tailFrom(); p <= last(); p++) out[p] = Priority.DEFAULT;
         return out;
     }
 
     private void want(int piece) {
         at = piece;
+        if (reach < until()) reach = until();
         int n = (int) Math.max(2, Math.min(urgent, ahead) / info.len);
         for (int p = piece; p <= Math.min(last(), piece + n); p++)
             if (!handle.havePiece(p)) handle.setPieceDeadline(p, 500 + 250 * (p - piece));
     }
 
+    /**
+     * Let only the stretch in front of the player be fetched. Once that is complete a little more is wanted, slowly:
+     * people who share a torrent send away who wants nothing, and finding them again takes longer than the film has left.
+     */
+    private void aim() {
+        PieceIndexBitfield held = handle.status(TorrentHandle.QUERY_PIECES).pieces();
+        int end = last(), full = until(), missing = at, had = held.size();
+        while (missing < end && missing < had && held.getBit(missing)) missing++;
+        slow(missing > full);
+        reach = (int) Math.min(end, Math.max(full, missing) + (missing > full ? Math.max(2, margin / info.len) : 0));
+        // libtorrent carries priorities out later, and now and then undoes them: looked at each time
+        Priority[] w = wanted();
+        if (!Arrays.equals(w, handle.piecePriorities())) handle.prioritizePieces(w);
+    }
+
+    private void slow(boolean on) {
+        if (slow == on) return;
+        slow = on;
+        handle.setDownloadLimit(on ? TRICKLE : 0);
+    }
+
     private void keep() {
-        while (!closed) {
+        for (int round = 0; !closed; round++) {
             pause(500);
             synchronized (lock) {
-                if (handle == null) continue;
                 try {
-                    TorrentStatus s = handle.status();
                     long now = System.nanoTime();
+                    if (handle == null) {           // nothing goes on in the background when nobody watches
+                        if (session != null && now - quiet > IDLE && !session.isPaused()) session.pause();
+                        continue;
+                    }
+                    TorrentStatus s = handle.status();
                     if (s.numPeers() > 0) lonely = now;
                     else if (now - lonely > 12_000_000_000L) {
                         lonely = now;
+                        utp(true);                  // some can be reached only in this way
                         kick();
                     }
                     if (file < 0) continue;
-                    // libtorrent carries priorities out later, and now and then undoes them: looked at each time
-                    Priority[] w = wanted();
-                    if (!Arrays.equals(w, handle.piecePriorities())) handle.prioritizePieces(w);
-                    trim();
+                    aim();
+                    // the first call often comes too early: the others have not noticed yet that the old connection is gone
+                    if (again != null) {
+                        if (s.numPeers() * 2 < again.size() && tries++ < 6) for (TcpEndpoint who : again) handle.swig().connect_peer(who.swig());
+                        else again = null;
+                    }
+                    if (round % 4 == 0) trim();
                 } catch (RuntimeException | IOException e) {
                     // tried again in a moment
                 }
@@ -378,10 +462,10 @@ public final class Torrents implements Closeable {
 
     /**
      * Give back the parts already watched. libtorrent cannot forget a piece it has, and must not offer to others what is
-     * gone: so the torrent is taken out and put in again with only the pieces that stay, in a fresh sparse file.
+     * gone: so the torrent is taken out and put in again with only the pieces that stay, and with the people it had.
      */
     private void trim() throws IOException {
-        int len = info.len, from = (int) Math.max(first(), at - behind / len), t = tailFrom(), end = last(), to = until();
+        int len = info.len, from = (int) Math.max(first(), at - behind / len), t = tailFrom(), end = last(), to = Math.max(until(), reach);
         PieceIndexBitfield held = handle.status(TorrentHandle.QUERY_PIECES).pieces();
         boolean[] had = new boolean[info.pieces], have = new boolean[had.length];
         long extra = 0;
@@ -389,48 +473,100 @@ public final class Torrents implements Closeable {
             had[p] = held.getBit(p);
             if (had[p] && !(p >= from && p <= to) && !(p >= t && p <= end)) extra += len;
         }
-        if (extra <= spare) return;
-        File path = path(), fresh = new File(folder, "trim.tmp");
+        // Best while there is plenty in front of the player: the people have to be connected to again
+        int near = at;
+        while (near < Math.min(end, until()) && had[near]) near++;
+        boolean calm = near >= Math.min(end, at + (until() - at) / 2);
+        if (extra <= spare || (!calm && extra <= 2 * spare)) return;
+        List<TcpEndpoint> people = new ArrayList<>();
+        for (PeerInfo p : handle.peerInfo()) {
+            try {
+                String who = p.ip().replaceFirst("^\\w+://", "");
+                int colon = who.lastIndexOf(':');
+                people.add(new TcpEndpoint(who.substring(0, colon).replaceAll("[\\[\\]]", ""), Integer.parseInt(who.substring(colon + 1))));
+            } catch (RuntimeException e) {
+                // an address of another kind
+            }
+        }
         remove(handle);
+        long out = System.nanoTime();
+        try {
+            if (puncher == null) throw new IOException("No holes here");
+            keepInPlace(had, have, from, to, t, end);
+        } catch (IOException e) {
+            Arrays.fill(have, false);
+            keepCopy(had, have, from, to, t, end);
+        }
+        trims++;
+        slow = false;
+        // whoever has not noticed yet that the old connection is gone refuses the new one, and is then not asked for a while
+        pause(Math.max(0, 300 - (System.nanoTime() - out) / 1_000_000));
+        handle = add(have, people);
+        again = people;
+        tries = 0;
+    }
+
+    /** The whole pieces of this file that stay, read and found right; [start, end) of each is given to use. */
+    private interface Use { void piece(long start, byte[] data) throws IOException; }
+
+    private void staying(RandomAccessFile in, boolean[] had, boolean[] have, int from, int to, int t, int end, Use use) throws IOException {
+        byte[] data = new byte[info.len];
+        for (int p = from; p <= end; p++) {
+            if (!had[p] || (p > to && p < t)) continue;
+            long start = (long) p * info.len - offset();
+            if (start < 0 || start + info.len > size() || start + info.len > in.length()) continue;     // part of another file as well
+            in.seek(start);
+            in.readFully(data);
+            if (!info.right(p, data)) continue;          // not written yet when the torrent was taken out
+            use.piece(start, data);
+            have[p] = true;
+        }
+    }
+
+    private void keepInPlace(boolean[] had, boolean[] have, int from, int to, int t, int end) throws IOException {
+        File path = path();
+        long[] at = {0};
+        try (RandomAccessFile f = new RandomAccessFile(path, "rw")) {
+            staying(f, had, have, from, to, t, end, (start, data) -> {
+                if (start > at[0]) puncher.punch(path, at[0], start);
+                at[0] = start + data.length;
+            });
+            f.setLength(size());
+        }
+        if (at[0] < size()) puncher.punch(path, at[0], size());
+        others(folder, path);
+    }
+
+    /** An episode watched before, and libtorrent's odds and ends. */
+    private static void others(File in, File but) {
+        File[] all = in.listFiles();
+        if (all != null) for (File x : all) {
+            if (x.isDirectory()) others(x, but);
+            else if (!x.equals(but)) x.delete();
+        }
+    }
+
+    private void keepCopy(boolean[] had, boolean[] have, int from, int to, int t, int end) {
+        File path = path(), fresh = new File(folder, "trim.tmp");
         try (RandomAccessFile in = new RandomAccessFile(path, "r"); RandomAccessFile out = new RandomAccessFile(fresh, "rw")) {
             out.setLength(size());
-            for (int p = from; p <= end; p++) {
-                if (!had[p] || (p > to && p < t)) continue;
-                long start = (long) p * len - offset();
-                if (start < 0 || start + len > size()) continue;    // it holds a part of another file as well
-                byte[] data = new byte[len];
-                in.seek(start);
-                in.readFully(data);
-                if (!right(p, data)) continue;
+            staying(in, had, have, from, to, t, end, (start, data) -> {
                 out.seek(start);
                 out.write(data);
-                have[p] = true;
-            }
+            });
         } catch (IOException e) {
             fresh.delete();
             Arrays.fill(have, false);
         }
-        File[] all = folder.listFiles();
-        if (all != null) for (File x : all) if (!x.equals(fresh)) wipe(x);
+        others(folder, fresh);
         path.getParentFile().mkdirs();
         if (fresh.exists() && !fresh.renameTo(path)) {
             fresh.delete();
             Arrays.fill(have, false);
         }
-        trims++;
-        handle = add(have);
     }
 
     private File path() { return new File(folder, info.paths[file]); }
-
-    private boolean right(int piece, byte[] data) {
-        if (info.hashes == null) return true;
-        try {
-            return Arrays.equals(MessageDigest.getInstance("SHA-1").digest(data), info.hashes[piece]);
-        } catch (java.security.NoSuchAlgorithmException e) {
-            return true;
-        }
-    }
 
     // ---- the local address
 
@@ -532,32 +668,47 @@ public final class Torrents implements Closeable {
 
     /** The part of a piece that belongs to the file, once it is here; null when nobody waits for it any more. */
     private byte[] piece(String name, int mine, int piece, Socket s, long base, long size, int len) {
-        long end = System.nanoTime() + 240_000_000_000L, asked = 0;
+        long end = System.nanoTime() + 240_000_000_000L, asked = 0, came = 0;
         boolean fresh = true;
         while (System.nanoTime() < end && !gone(s)) {
+            byte[] data = null;
+            Facts facts;
             synchronized (lock) {
                 if (closed || !name.equals(key) || mine != file) return null;
+                facts = info;
                 try {
-                    if (fresh || (!handle.havePiece(piece) && System.nanoTime() - asked > 1_000_000_000L)) {
+                    boolean here = handle.havePiece(piece);
+                    if (here && came == 0) {
+                        came = System.nanoTime();
+                        handle.flushCache();
+                    }
+                    if (!here) slow(false);
+                    if (fresh || (!here && System.nanoTime() - asked > 1_000_000_000L)) {
                         fresh = false;
                         want(piece);                // again and again: a seek elsewhere clears the deadlines
                         asked = System.nanoTime();
                     }
-                    if (handle.havePiece(piece)) {
+                    if (here) {
                         long start = Math.max(base, (long) piece * len), stop = Math.min(base + size, (long) (piece + 1) * len);
-                        byte[] data = new byte[(int) (stop - start)];
+                        byte[] read = new byte[(int) (stop - start)];
                         try (RandomAccessFile f = new RandomAccessFile(path(), "r")) {
                             f.seek(start - base);
-                            f.readFully(data);
+                            f.readFully(read);
                         }
-                        // a wrong one would show as green blocks
-                        if (data.length < len || right(piece, data)) return data;
+                        data = read;
                     }
                 } catch (IOException | RuntimeException e) {
                     // the file is not there yet
                 }
             }
-            pause(25);
+            // looked at outside the lock; one not written yet would show as green blocks
+            if (data != null) {
+                boolean whole = data.length == len && facts.hashes != null;
+                // one that cannot be checked, as it belongs to another file too, is given a moment to be written
+                if (whole ? facts.right(piece, data) : System.nanoTime() - came > 300_000_000L) return data;
+                pause(50);
+            }
+            pause(15);
         }
         return null;
     }

@@ -33,7 +33,7 @@ public final class TorrentCheck {
 
     static byte[] get(String url, String range, int[] code) throws IOException {
         HttpURLConnection c = (HttpURLConnection) URI.create(url).toURL().openConnection();
-        c.setReadTimeout(20_000);
+        c.setReadTimeout(8_000);
         if (range != null) c.setRequestProperty("Range", range);
         code[0] = c.getResponseCode();
         if (code[0] >= 400) return new byte[0];
@@ -49,9 +49,17 @@ public final class TorrentCheck {
     }
 
     public static void main(String[] a) throws Exception {
-        Path dir = Path.of(a[0]);
+        for (boolean holes : new boolean[]{true, false}) {
+            System.out.println(holes ? "--- watched parts are punched out" : "--- what stays is copied");
+            run(Path.of(a[0]).resolve(holes ? "a" : "b"), holes);
+        }
+        System.out.println(failed == 0 ? "all fine" : failed + " failed");
+        Runtime.getRuntime().halt(failed == 0 ? 0 : 1);
+    }
+
+    static void run(Path dir, boolean holes) throws Exception {
         Path share = Files.createDirectories(dir.resolve("seed/show"));
-        byte[] one = new byte[3_000_123], two = new byte[6_000_777];
+        byte[] one = new byte[3_000_123], two = new byte[24_000_777];
         new Random(1).nextBytes(one);
         new Random(2).nextBytes(two);
         Files.write(share.resolve("Show S01E01.mkv"), one);
@@ -79,7 +87,18 @@ public final class TorrentCheck {
         t.behind = 512 * 1024;
         t.spare = 1024 * 1024;
         t.tail = 128 * 1024;
+        t.margin = 256 * 1024;
         t.listen = "127.0.0.1:0";
+        t.lookAround = false;           // another run of this check on the same PC would be found
+        long[] given = {0};
+        // a PC has no such holes: zeros in their place, which must never reach the player
+        if (holes) t.puncher = (f, start, end) -> {
+            try (java.io.RandomAccessFile x = new java.io.RandomAccessFile(f, "rw")) {
+                x.seek(start);
+                x.write(new byte[(int) (end - start)]);
+                given[0] += end - start;
+            }
+        };
         String hash = ti.infoHash().toHex(), magnet = "magnet:?xt=urn:btih:" + hash + "&x.pe=127.0.0.1:" + seeder.swig().listen_port();
         try {
             long began = System.nanoTime();
@@ -94,9 +113,21 @@ public final class TorrentCheck {
             String url = t.play(second);
             byte[] end = get(url, "bytes=" + (two.length - 1000) + "-", code);
             check("the end, asked for first", code[0] == 206 && Arrays.equals(end, Arrays.copyOfRange(two, two.length - 1000, two.length)));
-            check("the whole film, byte for byte", Arrays.equals(get(url, null, code), two) && code[0] == 200);
+            began = System.nanoTime();
+            boolean start = Arrays.equals(get(url, "bytes=0-899999", code), Arrays.copyOf(two, 900_000));
+            check("the first part (" + (System.nanoTime() - began) / 1_000_000 + " ms)", start);
+            int least = 99;
+            for (int i = 0; i < 30; i++) {
+                Thread.sleep(100);
+                least = Math.min(least, (int) t.facts().get("peers"));
+            }
+            check("people stay while the stretch ahead is full", least > 0);
+            began = System.nanoTime();
+            byte[] all = get(url, null, code);
+            long ms = (System.nanoTime() - began) / 1_000_000;
+            check("the whole film, byte for byte (" + ms + " ms, " + all.length / Math.max(1, ms) / 1000 + " MB/s)", Arrays.equals(all, two) && code[0] == 200);
             for (int i = 0; i < 40 && (int) t.facts().get("trims") == 0; i++) Thread.sleep(100);
-            check("watched parts were given back", (int) t.facts().get("trims") > 0);
+            check("watched parts were given back, " + t.facts().get("trims") + " times", (int) t.facts().get("trims") > 0 && (!holes || given[0] > 0));
             check("a jump back to what was given back", Arrays.equals(get(url, "bytes=100000-300000", code), Arrays.copyOfRange(two, 100000, 300001)));
             check("the last bytes, as bytes=-500", Arrays.equals(get(url, "bytes=-500", code), Arrays.copyOfRange(two, two.length - 500, two.length)));
             get(url, "bytes=99999999-", code);
@@ -127,7 +158,5 @@ public final class TorrentCheck {
             t.close();
             seeder.stop();
         }
-        System.out.println(failed == 0 ? "all fine" : failed + " failed");
-        Runtime.getRuntime().halt(failed == 0 ? 0 : 1);
     }
 }

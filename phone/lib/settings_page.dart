@@ -39,9 +39,11 @@ class SettingsPage extends StatelessWidget {
             choice('Subtitle language', 'sub_lang', '', tongues, 'Also taken from a subtitle add-on when the video has none'),
             choice('Subtitle size', 'sub_size', 100, const [(75, 'Small'), (100, 'Usual'), (130, 'Large'), (160, 'Very large')]),
             head('Streaming'),
-            choice('Picture size to play', 'stream_quality', 'all', [('all', 'The first source'), for (final s in sizes.take(4)) (s, s)],
-                'A larger picture takes much more mobile data'),
+            choice('Picture size shown first', 'stream_quality', 'all', [('all', 'All sources'), for (final s in sizes.take(4)) (s, s)],
+                'In the list of sources. A larger picture takes much more mobile data'),
             choice('Least number of seeders', 'stream_seeders', 0, [for (final n in seederChoices) (n, n == 0 ? 'Any' : 'At least $n')]),
+            head('Storage'),
+            const _Storage(),
             head('About'),
             ListTile(
               title: const Text('Sablja Player $appVersion for Android'),
@@ -51,5 +53,30 @@ class SettingsPage extends StatelessWidget {
             ListTile(title: const Text('Licences'), onTap: () => showLicensePage(context: context, applicationName: 'Sablja Player', applicationVersion: appVersion)),
           ]);
         },
+      );
+}
+
+class _Storage extends StatefulWidget {
+  const _Storage();
+  @override
+  State<_Storage> createState() => _StorageState();
+}
+
+class _StorageState extends State<_Storage> {
+  late Future<int> _size = posters.size();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+        future: _size,
+        builder: (context, s) => ListTile(
+          title: Text('Posters: ${((s.data ?? 0) / 1e6).toStringAsFixed(1)} MB'),
+          subtitle: const Text('At most 40 MB. What a stream keeps on the phone is deleted when you leave it.'),
+          trailing: TextButton(
+              onPressed: () async {
+                await posters.clear();
+                if (mounted) setState(() => _size = posters.size());
+              },
+              child: const Text('Delete')),
+        ),
       );
 }

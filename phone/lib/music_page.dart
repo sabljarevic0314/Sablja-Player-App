@@ -4,6 +4,7 @@ library;
 import 'package:flutter/material.dart';
 
 import 'app.dart';
+import 'music.dart';
 import 'native.dart';
 import 'play_queue.dart';
 import 'text.dart';
@@ -26,7 +27,7 @@ class _MusicPageState extends State<MusicPage> {
 
   Future<void> _load() async {
     try {
-      if (!await Native.permission('audio')) {
+      if (!await Native.permission()) {
         setState(() => _trouble = 'Sablja Player may not read the music on this phone yet.\n'
             'If the question no longer appears, allow it in the phone\'s settings under Apps, Sablja Player, Permissions.');
         return;
@@ -63,11 +64,11 @@ class _MusicPageState extends State<MusicPage> {
     bool shown(String name) => _term.isEmpty || matches(name, _term);
     int track(Song a, Song b) => a.track - b.track;
     return DefaultTabController(
-      length: 6,
+      length: 7,
       child: Column(children: [
         SearchField('Search music', (t) => setState(() => _term = t)),
         const TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [
-          Tab(text: 'Songs'), Tab(text: 'Albums'), Tab(text: 'Artists'), Tab(text: 'Folders'), Tab(text: 'Playlists'), Tab(text: 'Queue'),
+          Tab(text: 'Songs'), Tab(text: 'Favourites'), Tab(text: 'Albums'), Tab(text: 'Artists'), Tab(text: 'Folders'), Tab(text: 'Playlists'), Tab(text: 'Queue'),
         ]),
         Expanded(
           child: TabBarView(children: [
@@ -77,6 +78,7 @@ class _MusicPageState extends State<MusicPage> {
                   ? ListView(children: [Padding(padding: const EdgeInsets.only(top: 80), child: Message(_term.isEmpty ? 'No music on this phone.' : 'Nothing found.'))])
                   : SongList(songs),
             ),
+            _Favourites(songs),
             _Groups({for (final e in _by((s) => '${s.album}\n${s.albumId}').entries) if (shown('${e.key} ${e.value.first.artist}')) e.key: e.value..sort(track)},
                 (n) => n.split('\n').first, (l) => '${l.first.artist}  ·  ${plural(l.length, 'song')}'),
             _Groups({for (final e in _by((s) => s.artist).entries) if (shown(e.key)) e.key: e.value}, (n) => n, (l) => plural(l.length, 'song')),
@@ -203,10 +205,13 @@ Future<String?> _askName(BuildContext context) {
 Future<void> songMenu(BuildContext context, List<Song> songs, {String? playlist, int at = 0}) async {
   final title = songs.length == 1 ? songs.first.title : plural(songs.length, 'song');
   final what = await pickFrom(context, title, [
+    if (songs.length == 1) ('like', music.liked(songs.first) ? 'Take out of favourites' : 'Add to favourites'),
     ('next', 'Play next'), ('last', 'Add to queue'), ('list', 'Add to a playlist'), if (playlist != null) ('out', 'Take out of $playlist'),
   ]);
   if (what == null || !context.mounted) return;
   switch (what) {
+    case 'like':
+      music.like(songs.first);
     case 'next':
       music.addNext(songs);
       toast(context, 'Plays next');
@@ -225,6 +230,32 @@ Future<void> songMenu(BuildContext context, List<Song> songs, {String? playlist,
       (all[name] ??= []).addAll([for (final s in songs) s.id]);
       store.set('playlists', all);
       if (context.mounted) toast(context, 'Added to $name');
+  }
+}
+
+class _Favourites extends StatelessWidget {
+  const _Favourites(this.songs);
+  final List<Song> songs;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: music,
+        builder: (context, _) {
+          final byId = {for (final s in songs) s.id: s};
+          final rows = [for (final i in music.favourites) ?byId[i]];
+          return rows.isEmpty ? const Message('No favourites yet. Tap the heart of the song that plays.', icon: Icons.favorite_outline) : SongList(rows);
+        },
+      );
+}
+
+class _Heart extends StatelessWidget {
+  const _Heart(this.song);
+  final Song song;
+  @override
+  Widget build(BuildContext context) {
+    final on = music.liked(song);
+    return IconButton(
+        tooltip: on ? 'Take out of favourites' : 'Add to favourites', color: on ? Theme.of(context).colorScheme.primary : null,
+        icon: Icon(on ? Icons.favorite : Icons.favorite_outline), onPressed: () => music.like(song));
   }
 }
 
@@ -354,7 +385,55 @@ class QueueList extends StatelessWidget {
       );
 }
 
-/// The song that plays, above the sections.
+void _openPlayer(BuildContext context) => showModalBottomSheet<void>(
+    context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true, builder: (_) => const NowPlaying());
+
+class _Progress extends StatelessWidget {
+  const _Progress();
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: music.position,
+        builder: (context, p, _) => LinearProgressIndicator(
+            minHeight: 2, backgroundColor: Theme.of(context).colorScheme.outline, color: Theme.of(context).colorScheme.secondary,
+            value: music.length > Duration.zero ? (p.inMilliseconds / music.length.inMilliseconds).clamp(0, 1) : 0),
+      );
+}
+
+/// The song that plays, very small at the top of the other sections.
+class SmallBar extends StatelessWidget {
+  const SmallBar({super.key});
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: music,
+        builder: (context, _) {
+          final s = music.song, c = Theme.of(context).colorScheme;
+          if (s == null) return const SizedBox();
+          Widget button(String tip, IconData icon, VoidCallback what) => IconButton(
+              tooltip: tip, iconSize: 20, icon: Icon(icon), onPressed: what,
+              style: IconButton.styleFrom(padding: EdgeInsets.zero, fixedSize: const Size(48, 36), minimumSize: Size.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap));
+          return Material(
+            color: c.surfaceContainerHigh,
+            child: InkWell(
+              onTap: () => _openPlayer(context),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  const SizedBox(width: 12),
+                  Icon(Icons.music_note, size: 16, color: c.primary),
+                  const SizedBox(width: 6),
+                  Expanded(child: Text('${s.title}  ·  ${s.artist}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall)),
+                  button(music.playing ? 'Pause' : 'Play', music.playing ? Icons.pause : Icons.play_arrow, music.playing ? music.pause : music.play),
+                  button('Next', Icons.skip_next, music.skipToNext),
+                ]),
+                const _Progress(),
+              ]),
+            ),
+          );
+        },
+      );
+}
+
+/// The song that plays, below the Music section.
 class MusicBar extends StatelessWidget {
   const MusicBar({super.key});
 
@@ -368,21 +447,16 @@ class MusicBar extends StatelessWidget {
           return Material(
             color: c.surfaceContainerHigh,
             child: InkWell(
-              onTap: () => showModalBottomSheet<void>(
-                  context: context, isScrollControlled: true, useSafeArea: true, showDragHandle: true, builder: (_) => const NowPlaying()),
+              onTap: () => _openPlayer(context),
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                ValueListenableBuilder(
-                  valueListenable: music.position,
-                  builder: (_, p, _) => LinearProgressIndicator(
-                      minHeight: 2, backgroundColor: c.outline, color: c.secondary,
-                      value: music.length > Duration.zero ? (p.inMilliseconds / music.length.inMilliseconds).clamp(0, 1) : 0),
-                ),
+                const _Progress(),
                 ListTile(
                   dense: true,
                   leading: _Art(s),
                   title: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis),
                   subtitle: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis),
                   trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    _Heart(s),
                     IconButton(
                         tooltip: music.playing ? 'Pause' : 'Play',
                         icon: Icon(music.playing ? Icons.pause : Icons.play_arrow),
@@ -401,12 +475,15 @@ class NowPlaying extends StatelessWidget {
   const NowPlaying({super.key});
 
   @override
-  Widget build(BuildContext context) => DefaultTabController(
-        length: 2,
-        child: Column(children: [
-          const TabBar(tabs: [Tab(text: 'Playing'), Tab(text: 'Queue')]),
-          Expanded(child: TabBarView(children: [ListenableBuilder(listenable: music, builder: (context, _) => _now(context)), const QueueList()])),
-        ]),
+  Widget build(BuildContext context) => SafeArea(
+        top: false, // the sheet itself only keeps clear of the top: the phone's own buttons would cover these
+        child: DefaultTabController(
+          length: 2,
+          child: Column(children: [
+            const TabBar(tabs: [Tab(text: 'Playing'), Tab(text: 'Queue')]),
+            Expanded(child: TabBarView(children: [ListenableBuilder(listenable: music, builder: (context, _) => _now(context)), const QueueList()])),
+          ]),
+        ),
       );
 
   Widget _now(BuildContext context) {
@@ -425,6 +502,15 @@ class NowPlaying extends StatelessWidget {
         ),
         Text(s.title, style: Theme.of(context).textTheme.titleLarge, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis),
         Text('${s.artist}  ·  ${s.album}', style: TextStyle(color: c.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
+        Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
+          _Heart(s),
+          TextButton.icon(
+              icon: const Icon(Icons.tune), label: Text(music.speed == 1 ? 'Speed and EQ' : '${_times(music.speed)} and EQ'),
+              onPressed: () => showModalBottomSheet<void>(
+                  // sliders that go up and down: the sheet must not follow the finger
+                  context: context, isScrollControlled: true, useSafeArea: true, enableDrag: false, builder: (_) => const SoundPanel())),
+          IconButton(tooltip: 'Add to a playlist', icon: const Icon(Icons.playlist_add), onPressed: () => songMenu(context, [s])),
+        ]),
         ValueListenableBuilder(valueListenable: music.position, builder: (_, p, _) => SeekBar(p, music.length, music.seek)),
         Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [
           IconButton(
@@ -442,6 +528,74 @@ class NowPlaying extends StatelessWidget {
       ]),
     );
   }
+}
+
+String _times(double speed) => '${speed.toStringAsFixed(2).replaceFirst(RegExp(r'0$'), '')}×';
+
+/// Speed and equaliser of the music.
+class SoundPanel extends StatelessWidget {
+  const SoundPanel({super.key});
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+        top: false,
+        child: ListenableBuilder(
+          listenable: music,
+          builder: (context, _) {
+            final text = Theme.of(context).textTheme;
+            return SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 8, 8, 16),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text('Speed: ${_times(music.speed)}', style: text.titleMedium)),
+                  if (music.speed != 1) TextButton(onPressed: () => music.tune(speed: 1), child: const Text('Normal')),
+                  IconButton(tooltip: 'Close', icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
+                ]),
+                Slider(min: .5, max: 2, divisions: 30, value: music.speed, onChanged: (v) => music.tune(speed: (v * 20).round() / 20)),
+                SwitchListTile(
+                    contentPadding: const EdgeInsets.only(right: 8), dense: true, title: const Text('Slower also sounds deeper'),
+                    value: music.deeper, onChanged: (v) => music.tune(deeper: v)),
+                const SizedBox(height: 8),
+                Text('Equaliser', style: text.titleMedium),
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(spacing: 8, children: [
+                    for (final MapEntry(:key, :value) in eqPresets.entries)
+                      ChoiceChip(
+                          label: Text(key), showCheckmark: false, selected: [for (var i = 0; i < value.length; i++) value[i] == music.eq[i]].every((x) => x),
+                          onSelected: (_) => music.tune(eq: [...value])),
+                  ]),
+                ),
+                const SizedBox(height: 8),
+                SizedBox(
+                  height: 210,
+                  child: Row(children: [
+                    for (final (i, hz) in eqBands.indexed)
+                      Expanded(
+                        child: Column(children: [
+                          Text(music.eq[i] > 0 ? '+${music.eq[i]}' : '${music.eq[i]}', style: text.labelSmall),
+                          Expanded(
+                            child: RotatedBox(
+                              quarterTurns: 3,
+                              child: SliderTheme(
+                                data: SliderTheme.of(context).copyWith(overlayShape: const RoundSliderOverlayShape(overlayRadius: 16), trackHeight: 4),
+                                child: Slider(
+                                    min: -12, max: 12, divisions: 24, value: music.eq[i].toDouble(), semanticFormatterCallback: (v) => '$hz hertz, ${v.round()}',
+                                    onChanged: (v) => music.tune(eq: [...music.eq]..[i] = v.round())),
+                              ),
+                            ),
+                          ),
+                          Text(hz < 1000 ? '$hz' : '${hz ~/ 1000}k', style: text.labelSmall),
+                        ]),
+                      ),
+                  ]),
+                ),
+              ]),
+            );
+          },
+        ),
+      );
 }
 
 /// Follows the finger, and jumps when it is lifted.

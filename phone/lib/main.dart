@@ -18,8 +18,10 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
   PaintingBinding.instance.imageCache.maximumSizeBytes = 80 << 20;
-  store = Store(File('${(await getApplicationSupportDirectory()).path}/settings.json'));
-  posters = Posters(Directory('${(await getApplicationCacheDirectory()).path}/posters'));
+  final home = await getApplicationSupportDirectory(), cache = await getApplicationCacheDirectory();
+  await sweep([home, cache]);
+  store = Store(File('${home.path}/settings.json'));
+  posters = Posters(Directory('${cache.path}/posters'));
   music = await AudioService.init(
     builder: () => Music(store),
     config: const AudioServiceConfig(
@@ -86,10 +88,13 @@ class _HomeState extends State<Home> {
   Widget build(BuildContext context) => Scaffold(
         body: SafeArea(
           bottom: false,
-          child: IndexedStack(index: _at, children: [for (final (i, p) in _pages.indexed) _seen.contains(i) ? p : const SizedBox()]),
+          child: Column(children: [
+            if (_at != 0) const SmallBar(),
+            Expanded(child: IndexedStack(index: _at, children: [for (final (i, p) in _pages.indexed) _seen.contains(i) ? p : const SizedBox()])),
+          ]),
         ),
         bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
-          const MusicBar(),
+          if (_at == 0) const MusicBar(),
           NavigationBar(
             selectedIndex: _at,
             onDestinationSelected: (i) {

@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'addons.dart';
 import 'app.dart';
 import 'music_page.dart' show SearchField;
+import 'native.dart';
 import 'sources.dart';
 import 'text.dart';
 import 'video_page.dart';
@@ -281,6 +282,7 @@ class _TitlePageState extends State<TitlePage> {
   @override
   void initState() {
     super.initState();
+    if (addons.all.any((a) => a.serves('stream'))) Native.torrentWarm().catchError((Object _) {}); // a stream starts seconds sooner
     _load();
   }
 
@@ -298,7 +300,7 @@ class _TitlePageState extends State<TitlePage> {
     });
   }
 
-  Future<void> _play(String ident, {List<Source>? sources, int source = -1}) async {
+  Future<void> _play(String ident, {required List<Source> sources, required int source}) async {
     await VideoPage.open(context, Show.stream(widget.meta, _page!, ident, sources: sources, source: source));
     if (mounted) setState(() {});
   }
@@ -325,7 +327,10 @@ class _TitlePageState extends State<TitlePage> {
       MaterialPageRoute<void>(
           builder: (_) => Scaffold(
               appBar: AppBar(title: Text(e.label)),
-              body: CustomScrollView(slivers: [SourceList(_page!, e.id, (all, n) => _play(e.id, sources: all, source: n))]))));
+              body: CustomScrollView(slivers: [
+                SourceList(_page!, e.id, (all, n) => _play(e.id, sources: all, source: n)),
+                const SliverSafeArea(top: false, sliver: SliverPadding(padding: EdgeInsets.only(bottom: 24))),
+              ])))).then((_) => mounted ? setState(() {}) : null);
 
   @override
   Widget build(BuildContext context) {
@@ -348,13 +353,14 @@ class _TitlePageState extends State<TitlePage> {
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
                   Text(line, style: TextStyle(color: c.onSurfaceVariant)),
-                  FilledButton.icon(
-                    icon: const Icon(Icons.play_arrow),
-                    label: Text(_page == null ? 'Play' : _next != null
-                        ? '${last is Map ? 'Continue' : 'Play'} S${_next!.season ?? 1} E${_next!.episode ?? 1}'
-                        : last is Map && (last['pos'] as num) > 0 ? 'Continue' : 'Play'),
-                    onPressed: _page == null ? null : () => _play(_next?.id ?? _page!.main),
-                  ),
+                  if (_page != null && _next != null)
+                    FilledButton.icon(
+                      icon: const Icon(Icons.play_arrow),
+                      label: Text('${last is Map ? 'Continue' : 'Play'} S${_next!.season ?? 1} E${_next!.episode ?? 1}'),
+                      onPressed: () => _sources(_next!),
+                    )
+                  else if (last is Map && (last['pos'] as num) > 0)
+                    Text('Goes on at ${clock(Duration(seconds: (last['pos'] as num).toInt()))}', style: TextStyle(color: c.primary)),
                   OutlinedButton.icon(icon: Icon(_kept ? Icons.star : Icons.star_outline), label: Text(_kept ? 'In My list' : 'Add to My list'), onPressed: _keep),
                 ]),
               ),
@@ -379,14 +385,14 @@ class _TitlePageState extends State<TitlePage> {
               return ListTile(
                 title: Text('${e.episode == null ? '' : '${e.episode}.  '}${e.name}', style: here ? TextStyle(color: c.primary) : null),
                 subtitle: here ? Text(last['pos'] == 0 ? 'Watched' : 'Stopped at ${clock(Duration(seconds: (last['pos'] as num).toInt()))}') : null,
-                trailing: IconButton(tooltip: 'Choose a source', icon: const Icon(Icons.list), onPressed: () => _sources(e)),
-                onTap: () => _play(e.id),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => _sources(e),
               );
             },
           )
         else if (_page != null)
           SourceList(_page!, _page!.main, (all, n) => _play(_page!.main, sources: all, source: n)),
-        const SliverPadding(padding: EdgeInsets.only(bottom: 32)),
+        const SliverSafeArea(top: false, sliver: SliverPadding(padding: EdgeInsets.only(bottom: 32))),
       ]),
     );
   }
@@ -462,6 +468,7 @@ class _SourceListState extends State<SourceList> {
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 16),
         sliver: SliverList.list(children: [
+          Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: Text('Choose a source', style: Theme.of(context).textTheme.titleMedium)),
           if (fit.isNotEmpty)
             Wrap(spacing: 8, children: [
               for (final s in ['all', ...sizes])

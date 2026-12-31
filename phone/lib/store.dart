@@ -20,6 +20,7 @@ class Store extends ChangeNotifier {
   final File _file;
   Map<String, dynamic> _values = {};
   Timer? _later;
+  bool _writing = false, _again = false;
 
   T get<T>(String key, T usual) {
     final v = _values[key];
@@ -31,11 +32,34 @@ class Store extends ChangeNotifier {
   /// quiet: nobody needs to redraw, as for the place in a film every few seconds.
   void set(String key, Object? value, {bool quiet = false}) {
     _values[key] = value;
-    _later ??= Timer(const Duration(milliseconds: 600), flush);
+    _later ??= Timer(const Duration(milliseconds: 600), _write);
     if (!quiet) notifyListeners();
   }
 
+  /// Without holding up the screen: this happens every few seconds while something plays.
+  Future<void> _write() async {
+    _later = null;
+    if (_writing) {
+      _again = true;
+      return;
+    }
+    _writing = true;
+    try {
+      final part = await File('${_file.path}.part').writeAsString(jsonEncode(_values));
+      await part.rename(_file.path);
+    } on FileSystemException catch (e) {
+      debugPrint('Settings were not saved: $e');
+    }
+    _writing = false;
+    if (_again) {
+      _again = false;
+      _later ??= Timer(const Duration(milliseconds: 600), _write);
+    }
+  }
+
+  /// At once: the app may end now.
   void flush() {
+    if (_writing) _again = true; // what is being written is older than this
     _later?.cancel();
     _later = null;
     try {

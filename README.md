@@ -23,8 +23,8 @@ afterwards in Windows' default apps. If you move the folder, press the button ag
 
 ## On an Android phone
 
-Download `SabljaPlayer-1.0.0.apk` from the [Android release](https://github.com/sabljarevic0314/Sablja-Player-App/releases/tag/android-v1.0.0)
-on the phone and open it (Android 8 or newer, 64-bit). It plays the phone's music and videos and has Streaming with add-ons.
+Download the APK from the [Android release](https://github.com/sabljarevic0314/Sablja-Player-App/releases/tag/android-v1.0.1)
+on the phone and open it (Android 8 or newer, 64-bit). It plays the phone's music and the videos you add, and has Streaming with add-ons.
 More in [phone/README.md](phone/README.md).
 
 ## What it does

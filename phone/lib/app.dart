@@ -12,7 +12,7 @@ import 'music.dart';
 import 'native.dart';
 import 'store.dart';
 
-const appVersion = '1.0.0';
+const appVersion = '1.0.1';
 
 late final Store store;
 late final Music music;
@@ -79,14 +79,29 @@ class AddonList extends ChangeNotifier {
   }
 }
 
-/// Posters, kept on the phone so that they are fetched once: 1,500 at most.
+/// The player library's small helper files, left behind when the phone ended the app while it played.
+Future<void> sweep(List<Directory> places) async {
+  final own = RegExp(r'^([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|com\.alexmercerind\.media_kit\..*)$');
+  for (final place in places) {
+    try {
+      await for (final f in place.list()) {
+        if (f is File && own.hasMatch(f.uri.pathSegments.last)) await f.delete();
+      }
+    } on FileSystemException {
+      // next time
+    }
+  }
+}
+
+/// Posters, kept on the phone so that they are fetched once: 40 MB at most.
 class Posters {
   Posters(this._dir) {
     unawaited(_tidy());
   }
   final Directory _dir;
   final _coming = <String, Future<File?>>{};
-  static const _most = 1500;
+  static const _most = 40 * 1024 * 1024;
+  int _fresh = 0;
 
   static String _name(String url) {
     var h = 0xcbf29ce484222325;
@@ -103,19 +118,49 @@ class Posters {
           final data = await fetchBytes(url);
           await _dir.create(recursive: true);
           final part = await File('${f.path}.part').writeAsBytes(data);
-          return await part.rename(f.path);
+          final kept = await part.rename(f.path);
+          if (++_fresh % 200 == 0) unawaited(_tidy());
+          return kept;
         } on Exception {
           unawaited(Future(() => _coming.remove(url))); // tried again when it is next on the screen
           return null;
         }
       }();
 
+  Future<int> size() async {
+    var sum = 0;
+    try {
+      if (await _dir.exists()) {
+        await for (final f in _dir.list()) {
+          if (f is File) sum += await f.length();
+        }
+      }
+    } on FileSystemException {
+      // one went away meanwhile
+    }
+    return sum;
+  }
+
+  Future<void> clear() async {
+    _coming.clear();
+    try {
+      if (await _dir.exists()) await _dir.delete(recursive: true);
+    } on FileSystemException {
+      // the rest goes next time
+    }
+  }
+
   Future<void> _tidy() async {
     try {
       if (!await _dir.exists()) return;
       final all = [await for (final f in _dir.list()) if (f is File) (f, await f.lastModified())]..sort((a, b) => b.$2.compareTo(a.$2));
-      for (final (i, (f, _)) in all.indexed) {
-        if (i >= _most || f.path.endsWith('.part')) await f.delete();
+      var room = _most;
+      for (final (f, at) in all) {
+        final half = f.path.endsWith('.part') && DateTime.now().difference(at) > const Duration(minutes: 5);
+        if (half || (room -= await f.length()) < 0) {
+          await f.delete();
+          _coming.clear();
+        }
       }
     } on FileSystemException {
       // next time
@@ -148,7 +193,8 @@ class Poster extends StatelessWidget {
 class PhonePicture extends StatelessWidget {
   const PhonePicture(this.what, this.id, {super.key, this.size = 160, this.icon = Icons.music_note});
   final String what;
-  final int id, size;
+  final Object id; // an album's number, or a video's address
+  final int size;
   final IconData icon;
   static final _had = <String, Future<Uint8List?>>{};
 
